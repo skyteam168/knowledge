@@ -90,6 +90,14 @@ async def add_terminology_relation(
     return await service.add_relation(data)
 
 
+@router.delete("/relations/{relation_id}", status_code=204)
+async def delete_terminology_relation(
+    relation_id: str, service: ServiceDep
+) -> Response:
+    await service.delete_relation(relation_id)
+    return Response(status_code=204)
+
+
 @router.post("/entities", response_model=TerminologyEntityOut, status_code=201)
 async def create_entity(
     data: TerminologyEntityCreate, service: ServiceDep

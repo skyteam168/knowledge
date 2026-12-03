@@ -43,6 +43,13 @@ from app.schemas.open_api import (
     OpenTraverseOut,
     OpenWhoAmIOut,
 )
+from app.schemas.semantic import (
+    OpenExecutePlanIn,
+    OpenExecutePlanOut,
+    OpenPlanQueryIn,
+    OpenPlanQueryOut,
+    OpenPlanSqlPreviewOut,
+)
 from app.services.audit_service import AuditContext
 from app.services.authz import AuthzCache
 from app.services.context import RequestContext
@@ -596,6 +603,84 @@ async def aggregate_objects(
         await call.fail(exc, query=data.object_type)
         raise
     await call.log(200, query=data.object_type, result_count=out.value)
+    return out
+
+
+@router.post("/metrics/plan-query", response_model=OpenPlanQueryOut)
+async def plan_query(
+    data: OpenPlanQueryIn,
+    request: Request,
+    caller: CallerDep,
+    sink: CallLogSinkDep,
+    session: DbSessionDep,
+    cache: AuthzCacheDep,
+    resources: ResourcesDep,
+    settings: SettingsDep,
+) -> OpenPlanQueryOut:
+    """Plan a published Metric query (execution_mode: auto|mirror|federated)."""
+    call = _Call(request, caller, sink, settings, "metrics/plan-query")
+    query = data.code or data.metric_id or ""
+    try:
+        caller.require_scope(ApiScope.ENTITY)
+        out = await _service(
+            session, request, caller, cache, resources, settings
+        ).plan_query(data)
+    except Exception as exc:
+        await call.fail(exc, query=query)
+        raise
+    await call.log(200, query=query, result_count=len(out.operands))
+    return out
+
+
+@router.post("/metrics/execute-plan", response_model=OpenExecutePlanOut)
+async def execute_plan(
+    data: OpenExecutePlanIn,
+    request: Request,
+    caller: CallerDep,
+    sink: CallLogSinkDep,
+    session: DbSessionDep,
+    cache: AuthzCacheDep,
+    resources: ResourcesDep,
+    settings: SettingsDep,
+) -> OpenExecutePlanOut:
+    """Execute a published Metric (execution_mode: auto|mirror|federated)."""
+    call = _Call(request, caller, sink, settings, "metrics/execute-plan")
+    query = data.code or data.metric_id or ""
+    try:
+        caller.require_scope(ApiScope.ENTITY)
+        out = await _service(
+            session, request, caller, cache, resources, settings
+        ).execute_plan(data)
+    except Exception as exc:
+        await call.fail(exc, query=query)
+        raise
+    await call.log(200, query=query, result_count=out.scanned_rows)
+    return out
+
+
+@router.post("/metrics/plan-preview", response_model=OpenPlanSqlPreviewOut)
+async def plan_preview(
+    data: OpenPlanQueryIn,
+    request: Request,
+    caller: CallerDep,
+    sink: CallLogSinkDep,
+    session: DbSessionDep,
+    cache: AuthzCacheDep,
+    resources: ResourcesDep,
+    settings: SettingsDep,
+) -> OpenPlanSqlPreviewOut:
+    """Compile federated whitelist SQL for a published Metric (no execute)."""
+    call = _Call(request, caller, sink, settings, "metrics/plan-preview")
+    query = data.code or data.metric_id or ""
+    try:
+        caller.require_scope(ApiScope.ENTITY)
+        out = await _service(
+            session, request, caller, cache, resources, settings
+        ).preview_plan_sql(data)
+    except Exception as exc:
+        await call.fail(exc, query=query)
+        raise
+    await call.log(200, query=query, result_count=len(out.statements))
     return out
 
 

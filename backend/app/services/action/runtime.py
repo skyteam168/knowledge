@@ -105,6 +105,70 @@ BUILTIN_ACTIONS: list[dict[str, Any]] = [
         "risk": ActionRisk.HIGH.value,
         "systems": ["wms", "erp"],
     },
+    {
+        "name": "work_order.start",
+        "description": "Start a production/work order (PG sandbox write)",
+        "input_schema": {
+            "type": "object",
+            "required": ["work_order_id"],
+            "properties": {
+                "work_order_id": {
+                    "type": "string",
+                    "description": "StructuredRecord id or external_id",
+                },
+                "line_id": {"type": "string"},
+                "actor_note": {"type": "string", "maxLength": 500},
+            },
+        },
+        "preconditions": {"object_type": "production_order"},
+        "risk": ActionRisk.HIGH.value,
+        "systems": ["mes"],
+    },
+    {
+        "name": "spare_part.request",
+        "description": "Request spare part without deducting stock (sandbox)",
+        "input_schema": {
+            "type": "object",
+            "required": ["part_sku", "qty"],
+            "properties": {
+                "part_sku": {"type": "string"},
+                "canonical_id": {"type": "string"},
+                "qty": {"type": "number", "minimum": 0},
+                "work_order_id": {"type": "string"},
+                "note": {"type": "string", "maxLength": 500},
+            },
+        },
+        "preconditions": {},
+        "risk": ActionRisk.HIGH.value,
+        "systems": ["wms"],
+    },
+    {
+        "name": "disposition.writeback",
+        "description": "Write disposition / remediation result onto a device or incident (sandbox)",
+        "input_schema": {
+            "type": "object",
+            "required": ["disposition_code"],
+            "properties": {
+                "device_id": {"type": "string"},
+                "incident_id": {"type": "string"},
+                "disposition_code": {
+                    "type": "string",
+                    "enum": [
+                        "repaired",
+                        "replaced",
+                        "adjusted",
+                        "no_fault",
+                        "escalate",
+                    ],
+                },
+                "evidence_refs": {"type": "array", "items": {"type": "string"}},
+                "note": {"type": "string", "maxLength": 500},
+            },
+        },
+        "preconditions": {},
+        "risk": ActionRisk.HIGH.value,
+        "systems": ["mes", "kb"],
+    },
 ]
 
 BUILTIN_RULES: list[dict[str, Any]] = [
@@ -527,6 +591,12 @@ class ActionRuntime:
             return await self._query_production_risk(payload)
         if action_type == "material.transfer":
             return await self._transfer_material(payload, context)
+        if action_type == "work_order.start":
+            return await self._start_work_order(payload, context)
+        if action_type == "spare_part.request":
+            return await self._request_spare_part(payload, context)
+        if action_type == "disposition.writeback":
+            return await self._disposition_writeback(payload, context)
         raise ValidationAppError(
             f"No handler for action {action_type}",
             detail={"hint": "custom ActionTypes need a built-in handler name"},
@@ -669,6 +739,114 @@ class ActionRuntime:
             },
         )
         return result
+
+    async def _start_work_order(
+        self, payload: dict[str, Any], context: dict[str, Any]
+    ) -> dict[str, Any]:
+        from app.models import StructuredRecord
+        from app.services.structured.access import StructuredAccess
+
+        key = str(payload["work_order_id"]).strip()
+        row = await self.session.get(StructuredRecord, key)
+        if row is None or row.org_id != self.org_id:
+            row = await self.session.scalar(
+                select(StructuredRecord).where(
+                    StructuredRecord.org_id == self.org_id,
+                    StructuredRecord.external_id == key,
+                    StructuredRecord.object_type.in_(
+                        ("production_order", "work_order")
+                    ),
+                )
+            )
+        if row is None:
+            raise ValidationAppError(
+                "work_order not found",
+                detail={"work_order_id": key},
+            )
+        await StructuredAccess(self.session).require_write(self.ctx.user, row.id)
+        prev = row.status
+        if prev.lower() in {"running", "started", "in_progress"}:
+            return {
+                "work_order_id": row.id,
+                "external_id": row.external_id,
+                "status": row.status,
+                "already_started": True,
+            }
+        attrs = dict(row.attrs or {})
+        if payload.get("line_id"):
+            attrs["line_id"] = str(payload["line_id"]).strip()
+        if payload.get("actor_note"):
+            attrs["start_note"] = str(payload["actor_note"]).strip()
+        attrs["started_at"] = datetime.now(UTC).isoformat()
+        row.status = "running"
+        row.attrs = attrs
+        await self.session.flush()
+        return {
+            "work_order_id": row.id,
+            "external_id": row.external_id,
+            "from_status": prev,
+            "status": row.status,
+            "line_id": attrs.get("line_id"),
+            "sandbox": True,
+        }
+
+    async def _request_spare_part(
+        self, payload: dict[str, Any], context: dict[str, Any]
+    ) -> dict[str, Any]:
+        from app.models.base import new_id
+
+        qty = float(payload["qty"])
+        if qty <= 0:
+            raise ValidationAppError("qty must be > 0")
+        request_id = new_id()
+        return {
+            "request_id": request_id,
+            "part_sku": str(payload["part_sku"]).strip(),
+            "canonical_id": (payload.get("canonical_id") or None),
+            "qty": qty,
+            "work_order_id": (payload.get("work_order_id") or None),
+            "note": (payload.get("note") or None),
+            "stock_deducted": False,
+            "sandbox": True,
+        }
+
+    async def _disposition_writeback(
+        self, payload: dict[str, Any], context: dict[str, Any]
+    ) -> dict[str, Any]:
+        from app.models import StructuredRecord
+        from app.models.base import new_id
+        from app.services.structured.access import StructuredAccess
+
+        code = str(payload["disposition_code"]).strip().lower()
+        device_id = (payload.get("device_id") or "").strip() or None
+        incident_id = (payload.get("incident_id") or "").strip() or None
+        if not device_id and not incident_id:
+            raise ValidationAppError("device_id or incident_id required")
+        target_id = device_id or incident_id
+        assert target_id is not None
+        row = await self.session.get(StructuredRecord, target_id)
+        wrote_attrs = False
+        if row is not None and row.org_id == self.org_id:
+            await StructuredAccess(self.session).require_write(self.ctx.user, row.id)
+            attrs = dict(row.attrs or {})
+            attrs["disposition_code"] = code
+            attrs["disposition_at"] = datetime.now(UTC).isoformat()
+            if payload.get("note"):
+                attrs["disposition_note"] = str(payload["note"]).strip()
+            refs = payload.get("evidence_refs") or []
+            if isinstance(refs, list):
+                attrs["evidence_refs"] = [str(x) for x in refs][:20]
+            row.attrs = attrs
+            await self.session.flush()
+            wrote_attrs = True
+        return {
+            "disposition_id": new_id(),
+            "disposition_code": code,
+            "device_id": device_id,
+            "incident_id": incident_id,
+            "wrote_record_attrs": wrote_attrs,
+            "sandbox": True,
+        }
 
     async def _set_device_status(
         self, payload: dict[str, Any], context: dict[str, Any]

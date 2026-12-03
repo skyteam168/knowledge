@@ -225,6 +225,16 @@ class StructuredRecordCreate(BaseModel):
     parent_external_id: str | None = Field(default=None, max_length=64)
 
 
+class StructuredRecordUpdate(BaseModel):
+    """Hand-edit mutable fields; identity keys (domain/source/type/external_id) immutable."""
+
+    title: str | None = Field(default=None, min_length=1, max_length=512)
+    status: str | None = Field(default=None, min_length=1, max_length=32)
+    attrs: dict[str, Any] | None = None
+    parent_object_type: str | None = Field(default=None, max_length=64)
+    parent_external_id: str | None = Field(default=None, max_length=64)
+
+
 class StructuredRecordOut(BaseModel):
     id: str
     domain_id: str
@@ -239,6 +249,8 @@ class StructuredRecordOut(BaseModel):
     ended_at: datetime | None = None
     event_type: str | None = None
     attrs: dict[str, Any]
+    warnings: list[str] = Field(default_factory=list)
+    hints: list[str] = Field(default_factory=list)
     created_by: str | None
     created_at: datetime
     updated_at: datetime

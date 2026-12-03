@@ -1091,3 +1091,135 @@ class OpenOntologyTools:
             stubs,
             allowed_kb_ids=self.caller.kb_ids or None,
         )
+
+    async def list_metrics(self):
+        """Published metrics only (draft invisible)."""
+        from app.schemas.semantic import OpenMetricListOut
+        from app.services.ontology_studio import metrics as metric_ops
+        from app.services.ontology_studio.service import OntologyStudioService
+
+        studio = OntologyStudioService(self.session, self.ctx, self.authz_cache)
+        active = await studio.get_active_published()
+        if active is None:
+            return OpenMetricListOut(items=[], version_id=None, version_name=None)
+        rows = await metric_ops.list_metrics_for_version(
+            self.session, self.org_id, active.id
+        )
+        items = [
+            metric_ops.to_list_item(m, version_name=active.name)
+            for m in rows
+            if m.status == SemanticItemStatus.APPROVED.value
+        ]
+        return OpenMetricListOut(
+            items=items, version_id=active.id, version_name=active.name
+        )
+
+    async def search_metrics(self, *, query: str):
+        from app.schemas.semantic import OpenMetricListOut
+
+        q = (query or "").strip().lower()
+        listed = await self.list_metrics()
+        if not q:
+            return listed
+        items = []
+        for item in listed.items:
+            hay = " ".join(
+                [
+                    item.code,
+                    item.name,
+                    item.description or "",
+                    " ".join(item.aliases or []),
+                ]
+            ).lower()
+            if q in hay:
+                items.append(item)
+        return OpenMetricListOut(
+            items=items,
+            version_id=listed.version_id,
+            version_name=listed.version_name,
+        )
+
+    async def describe_metric(
+        self, *, metric_id: str | None = None, code: str | None = None
+    ):
+        from app.services.ontology_studio import metrics as metric_ops
+        from app.services.ontology_studio.service import OntologyStudioService
+
+        studio = OntologyStudioService(self.session, self.ctx, self.authz_cache)
+        active = await studio.get_active_published()
+        if active is None:
+            raise NotFoundError("Published semantic model version not found")
+        rows = await metric_ops.list_metrics_for_version(
+            self.session, self.org_id, active.id
+        )
+        approved = [m for m in rows if m.status == SemanticItemStatus.APPROVED.value]
+        row = None
+        if metric_id:
+            row = next((m for m in approved if m.id == metric_id), None)
+        elif code:
+            code_n = code.strip().lower()
+            row = next((m for m in approved if m.code == code_n), None)
+        else:
+            raise ValidationAppError("metric_id or code is required")
+        if row is None:
+            raise NotFoundError("Published metric not found")
+        return await metric_ops.build_describe_out(
+            self.session,
+            org_id=self.org_id,
+            row=row,
+            version_name=active.name,
+            published_at=active.published_at.isoformat() if active.published_at else None,
+            agent_status="published",
+        )
+
+    def _query_plan(self, *, max_rows: int | None = None):
+        from app.services.ontology_studio.query_plan import QueryPlanService
+
+        kwargs: dict = {
+            "org_id": self.org_id,
+            "user": self.ctx.user,
+            "access": self.object_acl,
+        }
+        if max_rows is not None:
+            kwargs["max_rows"] = max_rows
+        return QueryPlanService(self.session, **kwargs)
+
+    async def plan_query(self, data):
+        return await self._query_plan().plan(data)
+
+    async def execute_plan(self, data):
+        return await self._query_plan(max_rows=data.max_rows).execute(data)
+
+    async def preview_plan_sql(self, data):
+        return await self._query_plan().preview_sql(data)
+
+    async def list_mappings(self, *, metric_code: str | None = None, object_type: str | None = None):
+        from app.services.ontology_studio import query_plan as qp
+        from app.services.ontology_studio.service import OntologyStudioService
+
+        studio = OntologyStudioService(self.session, self.ctx, self.authz_cache)
+        active = await studio.get_active_published()
+        if active is None:
+            from app.schemas.semantic import OpenListMappingsOut
+
+            return OpenListMappingsOut(items=[], version_id=None)
+        return await qp.list_mappings(
+            self.session,
+            org_id=self.org_id,
+            version_id=active.id,
+            metric_code=metric_code,
+            object_type=object_type,
+        )
+
+    async def list_sources(self):
+        from app.services.ontology_studio.schema_drift import list_sources_for_org
+
+        items = await list_sources_for_org(self.session, org_id=self.org_id)
+        return {"items": items}
+
+    async def check_schema_drift(self, data):
+        from app.services.ontology_studio.schema_drift import SchemaDriftService
+
+        return await SchemaDriftService(
+            self.session, org_id=self.org_id, actor_id=self.ctx.user.id
+        ).check(data)

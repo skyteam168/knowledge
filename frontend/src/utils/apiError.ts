@@ -79,9 +79,37 @@ function missingFieldsHint(detail: unknown): string | null {
   return `${base}: ${fields.join(', ')}`
 }
 
+function detailField(detail: unknown, key: string): string | null {
+  if (!detail || typeof detail !== 'object') return null
+  const value = (detail as Record<string, unknown>)[key]
+  if (value == null) return null
+  const text = String(value).trim()
+  return text || null
+}
+
+function mappingInvalidHint(err: HttpError): string | null {
+  const detailCode = detailField(err.detail, 'code')
+  const raw = (err.message || '').trim()
+  const isMappingInvalid =
+    detailCode === 'mapping_invalid' || /mapping_invalid/i.test(raw)
+  if (!isMappingInvalid) return null
+  const attr = detailField(err.detail, 'attribute') ?? ''
+  const reason = detailField(err.detail, 'reason') ?? ''
+  const key = 'layout.apiMessages.mappingInvalid'
+  if (te(key)) {
+    return t(key, { attr: attr || '—', reason: reason || '—' })
+  }
+  return reason || raw || 'mapping_invalid'
+}
+
 export function formatApiError(err: HttpError): FormattedApiError {
   const code = err.code || 'UNKNOWN'
   const raw = (err.message || '').trim()
+
+  const mappingHint = mappingInvalidHint(err)
+  if (mappingHint) {
+    return { message: mappingHint, code: 'mapping_invalid', traceId: err.traceId }
+  }
 
   const missingHint = missingFieldsHint(err.detail)
   if (raw === 'Action input missing required fields' && missingHint) {

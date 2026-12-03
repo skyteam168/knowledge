@@ -318,6 +318,169 @@ def build_parser() -> argparse.ArgumentParser:
         default=0.15,
         help="minimum relative (or absolute if baseline is 0) lift on mean recall@5",
     )
+    s6 = evaluation_cmds.add_parser(
+        "s6-scaffold",
+        help="generate synthetic S6 corpus (≥5000 docs + ≥300 review JSONL) and print status",
+    )
+    s6.add_argument(
+        "--out",
+        default=str(Path(__file__).resolve().parents[1] / "tests/fixtures/s6_scaffold"),
+        help="output directory for docs + review.jsonl",
+    )
+    s6.add_argument("--docs", type=int, default=5000, help="number of synthetic docs")
+    s6.add_argument("--reviews", type=int, default=300, help="number of review rows")
+    s6.add_argument(
+        "--status-only",
+        action="store_true",
+        help="do not write; only report current counts",
+    )
+    s6.add_argument(
+        "--write-minutes-template",
+        action="store_true",
+        help="ensure docs/testing/gate2-s6-minutes.md template exists",
+    )
+    s6_import = evaluation_cmds.add_parser(
+        "s6-import-reviews",
+        help="merge/replace S6 review.jsonl from an external JSONL (by id)",
+    )
+    s6_import.add_argument(
+        "--out",
+        default=str(Path(__file__).resolve().parents[1] / "tests/fixtures/s6_scaffold"),
+        help="scaffold root containing review.jsonl",
+    )
+    s6_import.add_argument(
+        "--from",
+        dest="from_path",
+        required=True,
+        help="JSONL to import (id/kind/query/human_reviewed/notes)",
+    )
+    s6_import.add_argument(
+        "--replace",
+        action="store_true",
+        help="replace review.jsonl entirely instead of merging by id",
+    )
+    s6_export = evaluation_cmds.add_parser(
+        "s6-export-reviews",
+        help="export pending S6 reviews as markdown checklist or JSONL for human review",
+    )
+    s6_export.add_argument(
+        "--out-root",
+        default=str(Path(__file__).resolve().parents[1] / "tests/fixtures/s6_scaffold"),
+        help="scaffold root containing review.jsonl",
+    )
+    s6_export.add_argument(
+        "--to",
+        default=str(
+            Path(__file__).resolve().parents[2] / "docs/testing/s6-review-batch.md"
+        ),
+        help="export path (.md or .jsonl)",
+    )
+    s6_export.add_argument(
+        "--format",
+        choices=("md", "jsonl"),
+        default="md",
+        help="export format",
+    )
+    s6_export.add_argument(
+        "--limit",
+        type=int,
+        default=0,
+        help="optional max rows (0 = all pending)",
+    )
+    s6_export.add_argument(
+        "--include-reviewed",
+        action="store_true",
+        help="include already human_reviewed rows",
+    )
+    s6_enrich = evaluation_cmds.add_parser(
+        "s6-enrich-reviews",
+        help="fill pending S6 review queries from live Q&A (never sets human_reviewed)",
+    )
+    s6_enrich.add_argument(
+        "--out",
+        default=str(Path(__file__).resolve().parents[1] / "tests/fixtures/s6_scaffold"),
+        help="scaffold root containing review.jsonl",
+    )
+    s6_enrich.add_argument("--org", default="default", help="org id or 'default'")
+    s6_enrich.add_argument(
+        "--sources",
+        default="feedback,gap,trace",
+        help="comma-separated live sources",
+    )
+    s6_enrich.add_argument(
+        "--include-reviewed",
+        action="store_true",
+        help="also overwrite already human_reviewed rows (dangerous; default off)",
+    )
+    s6_mark = evaluation_cmds.add_parser(
+        "s6-mark-reviewed",
+        help="mark S6 review rows human_reviewed=true (or false with --unreview)",
+    )
+    s6_mark.add_argument(
+        "--out",
+        default=str(Path(__file__).resolve().parents[1] / "tests/fixtures/s6_scaffold"),
+        help="scaffold root containing review.jsonl",
+    )
+    s6_mark.add_argument(
+        "--ids",
+        default="",
+        help="comma-separated review ids",
+    )
+    s6_mark.add_argument(
+        "--all",
+        dest="mark_all",
+        action="store_true",
+        help="mark every row (only after real human review)",
+    )
+    s6_mark.add_argument("--notes", default=None, help="optional notes overwrite")
+    s6_mark.add_argument(
+        "--unreview",
+        action="store_true",
+        help="set human_reviewed=false instead of true",
+    )
+    refuse_rep = evaluation_cmds.add_parser(
+        "refuse-threshold-report",
+        help="R2: summarize QaTrace grounding/top_score vs chat_evidence_* thresholds",
+    )
+    refuse_rep.add_argument("--org", default="default", help="org id or 'default'")
+    refuse_rep.add_argument("--limit", type=int, default=2000, help="recent traces to scan")
+    r1 = evaluation_cmds.add_parser(
+        "r1-expand",
+        help="R1: build a 20–30 item human spot-check JSONL (live Q&A / S6 / template)",
+    )
+    r1.add_argument(
+        "--from-s6",
+        default=str(
+            Path(__file__).resolve().parents[1]
+            / "tests/fixtures/s6_scaffold/review.jsonl"
+        ),
+        help="optional S6 review.jsonl to sample from when live pool is empty",
+    )
+    r1.add_argument(
+        "--from-live",
+        action="store_true",
+        help="pull real questions from feedback / gaps / refuse QaTrace",
+    )
+    r1.add_argument(
+        "--sources",
+        default="feedback,gap,trace",
+        help="comma list when --from-live: feedback,gap,trace",
+    )
+    r1.add_argument("--org", default="default", help="org id (or 'default' = first org)")
+    r1.add_argument(
+        "--out",
+        default=str(
+            Path(__file__).resolve().parents[1] / "tests/fixtures/r1_spotcheck.jsonl"
+        ),
+        help="output JSONL path",
+    )
+    r1.add_argument("--count", type=int, default=24, help="number of spot-check rows")
+    r1.add_argument(
+        "--seed",
+        type=int,
+        default=42,
+        help="deterministic sample seed",
+    )
     seed_ds = evaluation_cmds.add_parser(
         "seed-dataset",
         help="import JSONL eval cases keyed by document titles into a dataset",
@@ -467,6 +630,16 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="skip seed-mfg (use existing fixture rows)",
     )
+    ont_mes = ontology_cmds.add_parser(
+        "seed-mes-demo",
+        help="seed postgres StructuredSource + published production_achievement_rate for Studio try-run",
+    )
+    ont_mes.add_argument("--org", default="default", help="organization id")
+    ont_mes.add_argument(
+        "--user",
+        default=None,
+        help="actor username in org (default: first user in org)",
+    )
 
     documents = groups.add_parser("documents", help="document ingest operations")
     documents_cmds = documents.add_subparsers(dest="command", required=True)
@@ -598,6 +771,250 @@ async def _eval_gold_check(settings: Settings, args: argparse.Namespace) -> int:
     for r in failed:
         print(f"FAIL {r.case_id}: {', '.join(r.failures)}", file=sys.stderr)
     return 1 if failed else 0
+
+
+async def _eval_s6_scaffold(settings: Settings, args: argparse.Namespace) -> int:
+    from app.services.evaluation.s6_scaffold import (
+        generate_s6_docs,
+        generate_s6_review_jsonl,
+        s6_status,
+        write_gate2_minutes_template,
+    )
+
+    del settings
+    root = Path(args.out)
+    docs_dir = root / "docs"
+    review_path = root / "review.jsonl"
+    if getattr(args, "write_minutes_template", False):
+        minutes = Path(__file__).resolve().parents[2] / "docs/testing/gate2-s6-minutes.md"
+        path = await asyncio.to_thread(write_gate2_minutes_template, minutes)
+        _print({"minutes_template": str(path)})
+    if not args.status_only:
+        n_docs = await asyncio.to_thread(generate_s6_docs, docs_dir, count=int(args.docs))
+        n_rev = await asyncio.to_thread(
+            generate_s6_review_jsonl, review_path, count=int(args.reviews)
+        )
+        _print({"wrote_docs": n_docs, "wrote_reviews": n_rev, "out": str(root)})
+    status = s6_status(docs_dir=docs_dir, review_path=review_path)
+    _print(status)
+    # Structural scaffold OK when counts met; full GATE-2 still needs human_reviewed.
+    return 0 if status["docs_ok"] and status["review_ok"] else 1
+
+
+async def _eval_s6_import_reviews(settings: Settings, args: argparse.Namespace) -> int:
+    from app.services.evaluation.s6_scaffold import import_s6_reviews, s6_status
+
+    del settings
+    root = Path(args.out)
+    review_path = root / "review.jsonl"
+    stats = await asyncio.to_thread(
+        import_s6_reviews,
+        review_path,
+        Path(args.from_path),
+        replace=bool(args.replace),
+    )
+    status = s6_status(docs_dir=root / "docs", review_path=review_path)
+    _print({**stats, **status})
+    return 0
+
+
+async def _eval_s6_export_reviews(settings: Settings, args: argparse.Namespace) -> int:
+    from app.services.evaluation.s6_scaffold import (
+        export_s6_review_batch,
+        kind_breakdown,
+        s6_status,
+    )
+
+    del settings
+    root = Path(args.out_root)
+    review_path = root / "review.jsonl"
+    limit = int(args.limit) if int(args.limit) > 0 else None
+    stats = await asyncio.to_thread(
+        export_s6_review_batch,
+        review_path,
+        Path(args.to),
+        only_pending=not bool(args.include_reviewed),
+        limit=limit,
+        fmt=str(args.format),
+    )
+    status = s6_status(docs_dir=root / "docs", review_path=review_path)
+    _print({**stats, "kinds": kind_breakdown(review_path), **status})
+    return 0
+
+
+async def _eval_s6_enrich_reviews(settings: Settings, args: argparse.Namespace) -> int:
+    from sqlalchemy import select
+
+    from app.models import Organization
+    from app.services.evaluation.r1_expand import (
+        collect_live_candidates,
+        dedupe_live_candidates,
+        rows_from_live,
+    )
+    from app.services.evaluation.s6_scaffold import (
+        enrich_s6_reviews_from_queries,
+        s6_status,
+    )
+
+    root = Path(args.out)
+    review_path = root / "review.jsonl"
+    sample: list[dict] = []
+    engine = create_engine(settings)
+    try:
+        async with create_session_factory(engine)() as session:
+            org = await session.scalar(
+                select(Organization).where(Organization.id == args.org)
+            )
+            if org is None and args.org == "default":
+                org = await session.scalar(
+                    select(Organization).order_by(Organization.created_at)
+                )
+            if org is None:
+                print(f"error: organization not found: {args.org}", file=sys.stderr)
+                return 2
+            sources = [
+                p.strip()
+                for p in str(getattr(args, "sources", "") or "").split(",")
+                if p.strip()
+            ]
+            live = await collect_live_candidates(
+                session,
+                org_id=org.id,
+                sources=sources or ("feedback", "gap", "trace"),
+            )
+            pool = dedupe_live_candidates(live)
+            sample, _src = rows_from_live(
+                pool, count=max(len(pool), 1), seed=42
+            )
+            _print(
+                {
+                    "org_id": org.id,
+                    "live_fetched": len(live),
+                    "live_ready": len(sample),
+                }
+            )
+    finally:
+        await engine.dispose()
+
+    stats = await asyncio.to_thread(
+        enrich_s6_reviews_from_queries,
+        review_path,
+        sample,
+        only_pending=not bool(args.include_reviewed),
+    )
+    status = s6_status(docs_dir=root / "docs", review_path=review_path)
+    _print({**stats, **status, "note": "human_reviewed untouched; still need real sign-off"})
+    return 0
+
+
+async def _eval_s6_mark_reviewed(settings: Settings, args: argparse.Namespace) -> int:
+    from app.services.evaluation.s6_scaffold import mark_s6_reviewed, s6_status
+
+    del settings
+    root = Path(args.out)
+    review_path = root / "review.jsonl"
+    ids = [p.strip() for p in str(args.ids or "").split(",") if p.strip()]
+    try:
+        stats = await asyncio.to_thread(
+            mark_s6_reviewed,
+            review_path,
+            ids=ids,
+            mark_all=bool(args.mark_all),
+            notes=args.notes,
+            reviewed=not bool(args.unreview),
+        )
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    status = s6_status(docs_dir=root / "docs", review_path=review_path)
+    _print({**stats, **status})
+    return 0
+
+
+async def _eval_refuse_threshold_report(
+    settings: Settings, args: argparse.Namespace
+) -> int:
+    from sqlalchemy import select
+
+    from app.models import Organization
+    from app.services.evaluation.refuse_threshold import (
+        collect_trace_score_rows,
+        summarize_scores,
+    )
+
+    engine = create_engine(settings)
+    try:
+        async with create_session_factory(engine)() as session:
+            org = await session.scalar(
+                select(Organization).where(Organization.id == args.org)
+            )
+            if org is None and args.org == "default":
+                org = await session.scalar(
+                    select(Organization).order_by(Organization.created_at)
+                )
+            if org is None:
+                print(f"error: organization not found: {args.org}", file=sys.stderr)
+                return 2
+            rows = await collect_trace_score_rows(
+                session, org_id=org.id, limit=int(args.limit)
+            )
+            report = summarize_scores(
+                rows,
+                min_score=float(settings.chat_evidence_min_score),
+                confident_score=float(settings.chat_evidence_confident_score),
+            )
+            _print({"org_id": org.id, **report})
+    finally:
+        await engine.dispose()
+    return 0
+
+
+async def _eval_r1_expand(settings: Settings, args: argparse.Namespace) -> int:
+    from sqlalchemy import select
+
+    from app.models import Organization
+    from app.services.evaluation.r1_expand import (
+        collect_live_candidates,
+        expand_r1_spotcheck,
+    )
+
+    live: list[dict] | None = None
+    if bool(getattr(args, "from_live", False)):
+        engine = create_engine(settings)
+        try:
+            async with create_session_factory(engine)() as session:
+                org = await session.scalar(
+                    select(Organization).where(Organization.id == args.org)
+                )
+                if org is None and args.org == "default":
+                    org = await session.scalar(
+                        select(Organization).order_by(Organization.created_at)
+                    )
+                if org is None:
+                    print(f"error: organization not found: {args.org}", file=sys.stderr)
+                    return 2
+                sources = [
+                    p.strip()
+                    for p in str(getattr(args, "sources", "") or "").split(",")
+                    if p.strip()
+                ]
+                live = await collect_live_candidates(
+                    session, org_id=org.id, sources=sources or ("feedback", "gap", "trace")
+                )
+                _print({"org_id": org.id, "live_fetched": len(live), "sources": sources})
+        finally:
+            await engine.dispose()
+
+    result = await asyncio.to_thread(
+        expand_r1_spotcheck,
+        out_path=Path(args.out),
+        from_s6=Path(args.from_s6) if args.from_s6 else None,
+        live_candidates=live,
+        count=int(args.count),
+        seed=int(args.seed),
+    )
+    _print(result)
+    return 0 if int(result.get("wrote", 0)) >= 20 else 1
 
 
 async def _eval_graph_gate(settings: Settings, args: argparse.Namespace) -> int:
@@ -930,6 +1347,55 @@ async def _ontology_export_sample(settings: Settings, args: argparse.Namespace) 
     return 0
 
 
+async def _ontology_seed_mes_demo(settings: Settings, args: argparse.Namespace) -> int:
+    from sqlalchemy import select
+
+    from app.models import Organization
+    from app.models.identity import User
+    from app.services.ontology_studio.seed_mes_demo import seed_mes_demo
+
+    engine = create_engine(settings)
+    try:
+        async with create_session_factory(engine)() as session:
+            org = await session.scalar(
+                select(Organization).where(Organization.id == args.org)
+            )
+            if org is None and args.org == "default":
+                org = await session.scalar(
+                    select(Organization).order_by(Organization.created_at)
+                )
+            if org is None:
+                print(f"error: organization not found: {args.org}", file=sys.stderr)
+                return 2
+            if args.user:
+                row = await session.scalar(
+                    select(User).where(
+                        User.org_id == org.id, User.username == args.user
+                    )
+                )
+                if row is None:
+                    print(
+                        f"error: user {args.user!r} not found in org {org.id}",
+                        file=sys.stderr,
+                    )
+                    return 2
+                uid = row.id
+            else:
+                row = await session.scalar(
+                    select(User).where(User.org_id == org.id).limit(1)
+                )
+                if row is None:
+                    print(f"error: no user in org {org.id}", file=sys.stderr)
+                    return 2
+                uid = row.id
+            out = await seed_mes_demo(session, org_id=org.id, actor_id=uid)
+            await session.commit()
+        _print({"org_id": org.id, **out})
+    finally:
+        await engine.dispose()
+    return 0
+
+
 async def _ontology_accept_mfg(settings: Settings, args: argparse.Namespace) -> int:
     from sqlalchemy import select
 
@@ -1072,6 +1538,20 @@ async def run(argv: list[str], settings: Settings, runtime: IndexingRuntime | No
     if args.group == "eval":
         if args.command == "graph-gate":
             return await _eval_graph_gate(settings, args)
+        if args.command == "s6-scaffold":
+            return await _eval_s6_scaffold(settings, args)
+        if args.command == "s6-import-reviews":
+            return await _eval_s6_import_reviews(settings, args)
+        if args.command == "s6-export-reviews":
+            return await _eval_s6_export_reviews(settings, args)
+        if args.command == "s6-enrich-reviews":
+            return await _eval_s6_enrich_reviews(settings, args)
+        if args.command == "s6-mark-reviewed":
+            return await _eval_s6_mark_reviewed(settings, args)
+        if args.command == "refuse-threshold-report":
+            return await _eval_refuse_threshold_report(settings, args)
+        if args.command == "r1-expand":
+            return await _eval_r1_expand(settings, args)
         if args.command == "seed-dataset":
             return await _eval_seed_dataset(settings, args)
         if args.command == "start-run":
@@ -1098,6 +1578,8 @@ async def run(argv: list[str], settings: Settings, runtime: IndexingRuntime | No
             return await _ontology_export_sample(settings, args)
         if args.command == "accept-mfg":
             return await _ontology_accept_mfg(settings, args)
+        if args.command == "seed-mes-demo":
+            return await _ontology_seed_mes_demo(settings, args)
         return await _ontology_validate(settings, args)
     if args.group == "documents":
         return await _documents_reprocess(settings, args)

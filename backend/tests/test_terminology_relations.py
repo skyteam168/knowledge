@@ -100,6 +100,10 @@ async def test_contains_and_inherits_related_terms(
     listed = await terms.list_relations(parent.id)
     assert any(r.kind == "contains" and r.to_id == child.id for r in listed)
 
+    await terms.delete_relation(contains.id)
+    listed_after = await terms.list_relations(parent.id)
+    assert all(r.id != contains.id for r in listed_after)
+
     caller = ApiCaller(
         client_id=new_id(),
         key_id=new_id(),

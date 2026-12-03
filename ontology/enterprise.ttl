@@ -99,6 +99,12 @@
     rdfs:label "故障模式"@zh ;
     rdfs:comment "enum TerminologyEntityType.failure_mode / KoType.failure_mode / StructuredObjectType.failure_mode"@en .
 
+:Product a owl:Class ;
+    rdfs:subClassOf :TerminologyEntity ;
+    rdfs:label "Product"@en ;
+    rdfs:label "成品"@zh ;
+    rdfs:comment "enum TerminologyEntityType.product"@en .
+
 #################################################################
 # KoType content shapes (presentation) — also under KnowledgeObject
 #################################################################
@@ -196,10 +202,10 @@
 :Component rdfs:subClassOf :IndustrialObject .
 
 :Material a owl:Class ;
-    rdfs:subClassOf :IndustrialObject ;
+    rdfs:subClassOf :IndustrialObject, :TerminologyEntity ;
     rdfs:label "Material"@en ;
     rdfs:label "物料"@zh ;
-    rdfs:comment "enum StructuredObjectType.material"@en .
+    rdfs:comment "enum StructuredObjectType.material / TerminologyEntityType.material"@en .
 
 :Operation a owl:Class ;
     rdfs:subClassOf :IndustrialObject ;

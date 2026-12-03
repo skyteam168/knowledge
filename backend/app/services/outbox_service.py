@@ -10,6 +10,7 @@ DOCUMENT_DELETED = "document.deleted"
 ACL_CHANGED = "acl.changed"
 KO_PUBLISHED = "ko.published"
 KO_DEPRECATED = "ko.deprecated"
+ONTOLOGY_GRAPH = "ontology_eng.graph"
 
 
 class OutboxService:

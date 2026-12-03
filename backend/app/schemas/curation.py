@@ -355,3 +355,4 @@ class NotificationReadIn(BaseModel):
 
 class UnreadCountOut(BaseModel):
     unread: int
+    by_kind: dict[str, int] = Field(default_factory=dict)

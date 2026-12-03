@@ -21,6 +21,7 @@ from app.services.structured.connectors.base import (
     EquipmentConnector,
     EquipmentSnapshot,
     FetchResult,
+    RecordRow,
     StructuredConnectorConfig,
     SyncCursor,
     advance_watermark,
@@ -351,6 +352,56 @@ class PostgresEquipmentConnector(EquipmentConnector):
             )
         return devices, high, warnings
 
+    async def _fetch_records(
+        self, conn: asyncpg.Connection
+    ) -> tuple[list[RecordRow], list[str]]:
+        cfg = self._pg()
+        rs = self.config.record_sync
+        assert rs is not None
+        schema = (cfg.schema or DEFAULT_SCHEMA).strip() or DEFAULT_SCHEMA
+        fq = f"{_quote_ident(schema)}.{_quote_ident(cfg.table)}"
+        sql = f"SELECT * FROM {fq} LIMIT {max(1, min(cfg.row_limit, 100_000))}"
+        raw_rows = await conn.fetch(sql)
+        records: list[RecordRow] = []
+        warnings: list[str] = []
+        for r in raw_rows:
+            row = {str(k): v for k, v in dict(r).items()}
+            lower = {str(k).lower(): k for k in row}
+
+            def col(name: str) -> Any:
+                if name in row:
+                    return row[name]
+                real = lower.get(name.lower())
+                return row.get(real) if real else None
+
+            external_id = col(rs.external_id)
+            title = col(rs.title)
+            if external_id is None or title is None:
+                continue
+            status_raw = col(rs.status) if rs.status else None
+            status = str(status_raw).strip() if status_raw is not None else "active"
+            attrs: dict[str, Any] = {}
+            for attr_col in rs.attrs:
+                val = col(attr_col)
+                if val is None:
+                    continue
+                attrs[attr_col] = _jsonable(val)
+            records.append(
+                RecordRow(
+                    object_type=rs.object_type.strip().lower(),
+                    external_id=str(external_id)[:64],
+                    title=str(title)[:512],
+                    status=(status or "active")[:32],
+                    attrs=attrs,
+                    domain_code=(rs.domain_code or "material").strip().lower() or "material",
+                )
+            )
+        if not records and raw_rows:
+            warnings.append(
+                "record_sync mapped 0 rows; check record_sync.external_id / title columns"
+            )
+        return records, warnings
+
     async def fetch(
         self,
         *,
@@ -358,6 +409,25 @@ class PostgresEquipmentConnector(EquipmentConnector):
         force_full: bool = False,
     ) -> FetchResult:
         cfg = self._pg()
+        if self.config.sync_target == "records":
+            conn = await self._connect()
+            try:
+                records, warnings = await self._fetch_records(conn)
+            except ConnectorError:
+                raise
+            except Exception as exc:
+                raise ConnectorError(
+                    "PostgreSQL query failed",
+                    detail={"table": cfg.table, "error": str(exc)},
+                ) from exc
+            finally:
+                await conn.close()
+            return FetchResult(
+                snapshot=EquipmentSnapshot(records=records, warnings=warnings),
+                next_cursor=None,
+                mode="full",
+            )
+
         use_cursor = (
             self.config.incremental.enabled
             and not force_full

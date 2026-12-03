@@ -12,6 +12,7 @@ from app.services.outbox_service import (
     DOCUMENT_DELETED,
     KO_DEPRECATED,
     KO_PUBLISHED,
+    ONTOLOGY_GRAPH,
 )
 
 
@@ -35,6 +36,7 @@ class IndexEventHandlers:
             ACL_CHANGED: self.on_acl_changed,
             KO_PUBLISHED: self.on_ko_published,
             KO_DEPRECATED: self.on_ko_deprecated,
+            ONTOLOGY_GRAPH: self.on_ontology_graph,
         }
 
     async def on_chunks_ready(self, event: EventEnvelope) -> None:
@@ -74,6 +76,12 @@ class IndexEventHandlers:
         # Only after the indexes carry the new ACL, or a search in between re-caches stale results.
         if self.result_cache is not None:
             await self.result_cache.invalidate_org(event.org_id)
+
+    async def on_ontology_graph(self, event: EventEnvelope) -> None:
+        from app.core.config import get_settings
+        from app.graph.project import write_projection
+
+        write_projection(get_settings(), event.payload)
 
     async def on_dead(self, event: EventEnvelope) -> None:
         if event.event_type != DOCUMENT_CHUNKS_READY:

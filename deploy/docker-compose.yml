@@ -61,6 +61,20 @@ x-backend-env: &backend-env
   OIDC_BRIDGE_INTERNAL_URL: ${OIDC_BRIDGE_INTERNAL_URL:-http://backend:8000}
   KEYCLOAK_ADMIN_CLIENT_ID: ${KEYCLOAK_ADMIN_CLIENT_ID:-ekb-backend}
   KEYCLOAK_ADMIN_CLIENT_SECRET: ${KEYCLOAK_ADMIN_CLIENT_SECRET:-ekb-backend-secret}
+  # Ontology Studio mes-demo federated try-run (postgres DB created by init/02-mes-demo.sql)
+  MES_DEMO_PG_HOST: ${MES_DEMO_PG_HOST:-postgres}
+  MES_DEMO_PG_PORT: ${MES_DEMO_PG_PORT:-5432}
+  MES_DEMO_PG_DATABASE: ${MES_DEMO_PG_DATABASE:-mes_demo}
+  MES_DEMO_PG_USER: ${MES_DEMO_PG_USER:-ekb}
+  MES_DEMO_PG_PASSWORD: ${MES_DEMO_PG_PASSWORD:-ekb}
+  # Optional WeCom/DingTalk gateway URL for schema_drift_invalid fan-out
+  SCHEMA_DRIFT_WEBHOOK_URL: ${SCHEMA_DRIFT_WEBHOOK_URL:-}
+  # Derived graph. Off: modeling and traverse stay on PostgreSQL and do not connect.
+  NEO4J_ENABLED: ${NEO4J_ENABLED:-false}
+  NEO4J_URI: bolt://neo4j:7687
+  NEO4J_USER: neo4j
+  NEO4J_PASSWORD: ${NEO4J_PASSWORD:-ekb-neo4j}
+  NEO4J_DATABASE: ${NEO4J_DATABASE:-neo4j}
 
 services:
   postgres:
@@ -113,6 +127,27 @@ services:
       interval: 5s
       timeout: 5s
       retries: 20
+
+  neo4j:
+    image: neo4j:5.26.0
+    environment:
+      NEO4J_AUTH: neo4j/${NEO4J_PASSWORD:-ekb-neo4j}
+      NEO4J_server_memory_heap_initial__size: 256m
+      NEO4J_server_memory_heap_max__size: 512m
+      NEO4J_server_memory_pagecache_size: 256m
+    ports:
+      - "127.0.0.1:7474:7474"
+      - "127.0.0.1:7687:7687"
+    volumes:
+      - neo4j_data:/data
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - cypher-shell -u neo4j -p "$$(echo $$NEO4J_AUTH | cut -d/ -f2-)" "RETURN 1"
+      interval: 10s
+      timeout: 10s
+      retries: 30
+      start_period: 40s
 
   qdrant:
     image: qdrant/qdrant:v1.13.6
@@ -348,4 +383,5 @@ volumes:
   redis_data:
   minio_data:
   qdrant_data:
+  neo4j_data:
   os_data:

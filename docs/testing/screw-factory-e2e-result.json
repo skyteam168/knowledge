@@ -1,0 +1,103 @@
+{
+  "scenario": "screw_factory_gaps",
+  "steps": [
+    {
+      "name": "g1.record_sync",
+      "ok": true,
+      "detail": {
+        "source_id": "176ea42673604630a2d354fd7dedb33c",
+        "stats": {
+          "devices": {
+            "created": 0,
+            "updated": 0,
+            "unchanged": 0
+          },
+          "work_orders": {
+            "created": 0,
+            "updated": 0,
+            "unchanged": 0
+          },
+          "spare_parts": {
+            "created": 0,
+            "updated": 0,
+            "unchanged": 0
+          },
+          "records": {
+            "created": 4,
+            "updated": 0,
+            "unchanged": 0
+          }
+        },
+        "records_total": 4,
+        "sample": {
+          "id": "eb52986659714ae4a39b84bb9d5c1dcd",
+          "title": "1018低碳钢丝",
+          "status": "wire_rod"
+        }
+      }
+    },
+    {
+      "name": "g2.record_patch",
+      "ok": true,
+      "detail": {
+        "id": "eb52986659714ae4a39b84bb9d5c1dcd",
+        "title": "1018低碳钢丝(已校对)"
+      }
+    },
+    {
+      "name": "g3.terminology_types",
+      "ok": true,
+      "detail": {
+        "material_id": "ba868301d25a40768adca6dbf64a4616",
+        "product_id": "2963be27cd1c4ea188be8bd437373909"
+      }
+    },
+    {
+      "name": "g4.w1_actions",
+      "ok": true,
+      "detail": {
+        "builtins": [
+          "disposition.writeback",
+          "spare_part.request",
+          "work_order.start"
+        ],
+        "start": {
+          "id": "edf9f40217654ba29b66963d57b8cbc9",
+          "status": "succeeded",
+          "action_type": "work_order.start",
+          "result": {
+            "work_order_id": "cc20b2eaa60c4873be495ddde7b41c9e",
+            "external_id": "WO-SF-E2E-1",
+            "from_status": "released",
+            "status": "running",
+            "line_id": null,
+            "sandbox": true,
+            "rule_verdict": "allow"
+          },
+          "error": null,
+          "approval_id": "ec7a13439258438b9907fb438ccec690",
+          "rule_verdict": "allow",
+          "idempotency_key": null,
+          "created_at": null,
+          "duration_ms": null
+        },
+        "spare_dry": "awaiting_approval",
+        "disposition": "succeeded"
+      }
+    },
+    {
+      "name": "g5.try_run_filters",
+      "ok": true,
+      "detail": {
+        "value": 0.5389,
+        "backend": "federated",
+        "bad_filter_code": "other:POST /admin/ontology/metrics/execute -> 422: {\"code\":\"VALIDATION_ERROR\",\"message\":\"Missing required filter\",\"detail\":{\"f"
+      }
+    }
+  ],
+  "summary": {
+    "passed": 5,
+    "total": 5,
+    "all_ok": true
+  }
+}

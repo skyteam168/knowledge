@@ -74,6 +74,27 @@ def _read_csv(path: Path) -> list[dict[str, str]]:
         return [{k: (v or "").strip() for k, v in row.items() if k is not None} for row in reader]
 
 
+def probe_csv_headers(path: str | Path) -> dict[str, object]:
+    """Read CSV header (+ row count) for schema drift snapshots."""
+    p = Path(path)
+    if not p.is_file():
+        raise ValidationAppError("CSV file not found", detail={"path": str(p)})
+    with p.open("r", encoding="utf-8-sig", newline="") as fh:
+        reader = csv.DictReader(fh)
+        if not reader.fieldnames:
+            raise ValidationAppError("CSV has no header", detail={"path": str(p)})
+        names = [str(n).strip() for n in reader.fieldnames if n and str(n).strip()]
+        row_count = sum(1 for _ in reader)
+    return {
+        "table": p.name,
+        "columns": [
+            {"name": name, "type": "string", "nullable": "YES"} for name in names
+        ],
+        "row_count": row_count,
+        "path": str(p),
+    }
+
+
 def _normalize_ts(value: str) -> str | None:
     text = value.strip()
     if not text:

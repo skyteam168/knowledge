@@ -11,6 +11,7 @@ from app.workers import (
     indexing,
     ingest,
     maintenance,
+    schema_drift,
     structured,
     tasks,
 )
@@ -26,6 +27,7 @@ __all__ = [
     "indexing",
     "ingest",
     "maintenance",
+    "schema_drift",
     "structured",
     "tasks",
 ]

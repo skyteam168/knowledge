@@ -11,6 +11,8 @@ from app.schemas.identity_admin import (
     CanonicalOut,
     IdentifierCreate,
     IdentifierOut,
+    ResolveConflictIn,
+    ResolveConflictOut,
     ResolveMatchIn,
     ResolveMatchOut,
 )
@@ -85,3 +87,13 @@ async def list_conflicts(
 @router.post("/resolve-match", response_model=ResolveMatchOut)
 async def resolve_match(data: ResolveMatchIn, service: ServiceDep) -> ResolveMatchOut:
     return await service.resolve_match(data)
+
+
+@router.post(
+    "/canonical/{canonical_id}/resolve-conflict",
+    response_model=ResolveConflictOut,
+)
+async def resolve_conflict(
+    canonical_id: str, data: ResolveConflictIn, service: ServiceDep
+) -> ResolveConflictOut:
+    return await service.resolve_conflict(canonical_id, data)

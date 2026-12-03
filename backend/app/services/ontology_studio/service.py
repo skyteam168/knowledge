@@ -13,6 +13,8 @@ from app.models.semantic import (
     SemanticEvidence,
     SemanticItemStatus,
     SemanticMapping,
+    SemanticMetric,
+    SemanticMetricDependency,
     SemanticModelStatus,
     SemanticModelVersion,
 )
@@ -20,6 +22,11 @@ from app.schemas.semantic import (
     SchemaImportIn,
     SchemaImportOut,
     SchemaImportStats,
+    SemanticAcceptRemapBatchIn,
+    SemanticAcceptRemapBatchOut,
+    SemanticAcceptRemapBatchSkipped,
+    SemanticAcceptRemapIn,
+    SemanticAcceptRemapOut,
     SemanticAttributeCreate,
     SemanticAttributeOut,
     SemanticAttributeUpdate,
@@ -31,6 +38,9 @@ from app.schemas.semantic import (
     SemanticEvidenceOut,
     SemanticMappingCreate,
     SemanticMappingOut,
+    SemanticMetricCreate,
+    SemanticMetricOut,
+    SemanticMetricUpdate,
     SemanticSuggestOut,
     SemanticVersionCreate,
     SemanticVersionDetailOut,
@@ -40,6 +50,7 @@ from app.services.context import BaseService, RequestContext
 from app.services.authz.cache import AuthzCache
 from app.services.ontology_studio.compute import validate_compute_expr
 from app.services.ontology_studio.evidence import list_evidence_rows
+from app.services.ontology_studio import metrics as metric_ops
 
 RESOURCE = "semantic_model"
 
@@ -93,6 +104,13 @@ class OntologyStudioService(BaseService):
             )
         )
         evidences = await list_evidence_rows(self.session, self.org_id, version_id)
+        metric_rows = await metric_ops.list_metrics_for_version(
+            self.session, self.org_id, version_id
+        )
+        metrics_out: list[SemanticMetricOut] = []
+        for m in metric_rows:
+            deps = await metric_ops.deps_for_metric(self.session, self.org_id, m.id)
+            metrics_out.append(metric_ops.metric_out(m, deps))
         base = self._version_out(row)
         return SemanticVersionDetailOut(
             **base.model_dump(),
@@ -100,6 +118,7 @@ class OntologyStudioService(BaseService):
             attributes=[self._attr_out(a) for a in attrs],
             mappings=[self._map_out(m) for m in mappings],
             evidences=[self._evidence_out(e) for e in evidences],
+            metrics=metrics_out,
         )
 
     async def get_active_published(self) -> SemanticModelVersion | None:
@@ -356,6 +375,7 @@ class OntologyStudioService(BaseService):
             source_id=(data.source_id or "").strip() or None,
             table_name=table,
             column_name=column,
+            column_data_type=(data.column_data_type or "").strip() or None,
             source_of_truth=bool(data.source_of_truth),
             freshness_sla_seconds=data.freshness_sla_seconds,
             status=SemanticItemStatus.DRAFT.value,
@@ -411,6 +431,75 @@ class OntologyStudioService(BaseService):
         await self.session.flush()
         return self._map_out(row)
 
+    async def add_metric(
+        self, version_id: str, data: SemanticMetricCreate
+    ) -> SemanticMetricOut:
+        await self._require_draft(version_id)
+        out = await metric_ops.create_metric(
+            self.session,
+            org_id=self.org_id,
+            version_id=version_id,
+            data=data,
+            created_by=self.ctx.user.id,
+        )
+        await self.audit.record(
+            self.audit_ctx,
+            "semantic_metric.create",
+            RESOURCE,
+            out.id,
+            None,
+            out.model_dump(mode="json"),
+        )
+        return out
+
+    async def update_metric(
+        self, metric_id: str, data: SemanticMetricUpdate
+    ) -> SemanticMetricOut:
+        row = await self.session.scalar(
+            select(SemanticMetric).where(
+                SemanticMetric.org_id == self.org_id, SemanticMetric.id == metric_id
+            )
+        )
+        if row is None:
+            raise NotFoundError("Semantic metric not found")
+        await self._require_draft(row.version_id)
+        out = await metric_ops.update_metric(
+            self.session, org_id=self.org_id, metric_id=metric_id, data=data
+        )
+        await self.audit.record(
+            self.audit_ctx,
+            "semantic_metric.update",
+            RESOURCE,
+            metric_id,
+            None,
+            out.model_dump(mode="json"),
+        )
+        return out
+
+    async def set_metric_status(
+        self, metric_id: str, status: str
+    ) -> SemanticMetricOut:
+        row = await self.session.scalar(
+            select(SemanticMetric).where(
+                SemanticMetric.org_id == self.org_id, SemanticMetric.id == metric_id
+            )
+        )
+        if row is None:
+            raise NotFoundError("Semantic metric not found")
+        await self._require_draft(row.version_id)
+        out = await metric_ops.set_metric_status(
+            self.session, org_id=self.org_id, metric_id=metric_id, status=status
+        )
+        await self.audit.record(
+            self.audit_ctx,
+            "semantic_metric.status",
+            RESOURCE,
+            metric_id,
+            None,
+            {"status": status},
+        )
+        return out
+
     async def publish(self, version_id: str) -> SemanticVersionOut:
         version = await self._get_version_row(version_id)
         if version.status == SemanticModelStatus.PUBLISHED.value and version.is_active:
@@ -433,6 +522,10 @@ class OntologyStudioService(BaseService):
                 "Publish requires at least one approved entity",
                 detail={"hint": "Approve entities before publish"},
             )
+
+        await metric_ops.validate_metrics_for_publish(
+            self.session, org_id=self.org_id, version_id=version_id
+        )
 
         # Deactivate previous active published
         await self.session.execute(
@@ -627,6 +720,7 @@ class OntologyStudioService(BaseService):
         entities_updated = 0
         attributes_updated = 0
         mappings_updated = 0
+        metrics_updated = 0
         for eid in dict.fromkeys(data.entity_ids):
             row = await self.session.scalar(
                 select(SemanticEntity).where(
@@ -663,6 +757,18 @@ class OntologyStudioService(BaseService):
                 continue
             row.status = status
             mappings_updated += 1
+        for metric_id in dict.fromkeys(data.metric_ids):
+            row = await self.session.scalar(
+                select(SemanticMetric).where(
+                    SemanticMetric.org_id == self.org_id,
+                    SemanticMetric.version_id == version_id,
+                    SemanticMetric.id == metric_id,
+                )
+            )
+            if row is None:
+                continue
+            row.status = status
+            metrics_updated += 1
         await self.session.flush()
         await self.audit.record(
             self.audit_ctx,
@@ -675,12 +781,14 @@ class OntologyStudioService(BaseService):
                 "entities_updated": entities_updated,
                 "attributes_updated": attributes_updated,
                 "mappings_updated": mappings_updated,
+                "metrics_updated": metrics_updated,
             },
         )
         return SemanticBatchStatusOut(
             entities_updated=entities_updated,
             attributes_updated=attributes_updated,
             mappings_updated=mappings_updated,
+            metrics_updated=metrics_updated,
         )
 
     async def import_schema(self, data: SchemaImportIn) -> SchemaImportOut:
@@ -785,6 +893,8 @@ class OntologyStudioService(BaseService):
                             source_id=source_id,
                             table_name=table_name,
                             column_name=col_name,
+                            column_data_type=(getattr(col, "data_type", None) or "").strip()
+                            or None,
                             source_of_truth=False,
                             freshness_sla_seconds=None,
                             status=item_status,
@@ -817,6 +927,7 @@ class OntologyStudioService(BaseService):
                 "entities": [],
                 "attribute_schemas": [],
                 "evidences": [],
+                "metrics": [],
             }
         detail = await self.get_version(version.id)
         approved_entities = [e for e in detail.entities if e.status == _APPROVED]
@@ -832,6 +943,7 @@ class OntologyStudioService(BaseService):
             for m in detail.mappings
             if m.status == _APPROVED and m.attribute_id in attr_ids
         ]
+        approved_metrics = [m for m in detail.metrics if m.status == _APPROVED]
         by_entity: dict[str, list[SemanticAttributeOut]] = {}
         for a in approved_attrs:
             by_entity.setdefault(a.entity_id, []).append(a)
@@ -899,6 +1011,39 @@ class OntologyStudioService(BaseService):
                 or (e.target_kind == "attribute" and e.target_id in attr_ids)
             )
         ]
+        metrics_payload = []
+        for m in approved_metrics:
+            metrics_payload.append(
+                {
+                    "id": m.id,
+                    "code": m.code,
+                    "name": m.name,
+                    "description": m.description,
+                    "aliases": list(m.aliases or []),
+                    "language": m.language,
+                    "owners": list(m.owners or []),
+                    "aggregation": m.aggregation,
+                    "formula": m.formula,
+                    "numerator": m.numerator.model_dump(mode="json")
+                    if m.numerator
+                    else None,
+                    "denominator": m.denominator.model_dump(mode="json")
+                    if m.denominator
+                    else None,
+                    "expression": m.expression,
+                    "unit": m.unit,
+                    "precision": m.precision,
+                    "time_dimension_attribute_id": m.time_dimension_attribute_id,
+                    "default_time_grain": m.default_time_grain,
+                    "supported_time_grains": list(m.supported_time_grains or []),
+                    "default_filters": list(m.default_filters or []),
+                    "required_filters": list(m.required_filters or []),
+                    "allowed_filters": list(m.allowed_filters or []),
+                    "dependencies": [
+                        d.model_dump(mode="json") for d in (m.dependencies or [])
+                    ],
+                }
+            )
         return {
             "version_id": version.id,
             "version_name": version.name,
@@ -918,7 +1063,479 @@ class OntologyStudioService(BaseService):
             ],
             "attribute_schemas": schemas,
             "evidences": evidences,
+            "metrics": metrics_payload,
         }
+
+    async def _resolve_published_mapping(
+        self, mapping_id: str
+    ) -> tuple[SemanticMapping, SemanticAttribute, SemanticModelVersion]:
+        src_map = await self.session.scalar(
+            select(SemanticMapping).where(
+                SemanticMapping.org_id == self.org_id,
+                SemanticMapping.id == mapping_id,
+            )
+        )
+        if src_map is None:
+            raise NotFoundError("Semantic mapping not found")
+        src_attr = await self.session.scalar(
+            select(SemanticAttribute).where(
+                SemanticAttribute.org_id == self.org_id,
+                SemanticAttribute.id == src_map.attribute_id,
+            )
+        )
+        if src_attr is None:
+            raise NotFoundError("Semantic attribute not found")
+        src_version = await self._get_version_row(src_map.version_id)
+        if src_version.status != SemanticModelStatus.PUBLISHED.value or not src_version.is_active:
+            active = await self.get_active_published()
+            if active is None:
+                raise ValidationAppError("No active published version to fork for remap")
+            twin_attr = await self.session.scalar(
+                select(SemanticAttribute).where(
+                    SemanticAttribute.org_id == self.org_id,
+                    SemanticAttribute.version_id == active.id,
+                    SemanticAttribute.name == src_attr.name,
+                )
+            )
+            if twin_attr is None:
+                raise NotFoundError("Attribute not found on active published version")
+            twin_map = await self.session.scalar(
+                select(SemanticMapping).where(
+                    SemanticMapping.org_id == self.org_id,
+                    SemanticMapping.version_id == active.id,
+                    SemanticMapping.attribute_id == twin_attr.id,
+                    SemanticMapping.table_name == src_map.table_name,
+                    SemanticMapping.column_name == src_map.column_name,
+                )
+            )
+            if twin_map is None:
+                raise NotFoundError("Mapping not found on active published version")
+            return twin_map, twin_attr, active
+        return src_map, src_attr, src_version
+
+    async def _apply_remap_on_draft(
+        self,
+        *,
+        draft: SemanticModelVersion,
+        src_map: SemanticMapping,
+        src_attr: SemanticAttribute,
+        new_col: str,
+        column_data_type: str | None,
+    ) -> SemanticAcceptRemapOut:
+        draft_attr = await self.session.scalar(
+            select(SemanticAttribute).where(
+                SemanticAttribute.org_id == self.org_id,
+                SemanticAttribute.version_id == draft.id,
+                SemanticAttribute.name == src_attr.name,
+            )
+        )
+        if draft_attr is None:
+            raise NotFoundError("Forked attribute missing")
+        draft_map = await self.session.scalar(
+            select(SemanticMapping).where(
+                SemanticMapping.org_id == self.org_id,
+                SemanticMapping.version_id == draft.id,
+                SemanticMapping.attribute_id == draft_attr.id,
+                SemanticMapping.table_name == src_map.table_name,
+                SemanticMapping.column_name == src_map.column_name,
+            )
+        )
+        if draft_map is None:
+            raise NotFoundError("Forked mapping missing")
+
+        old_col = draft_map.column_name
+        clash = await self.session.scalar(
+            select(SemanticMapping).where(
+                SemanticMapping.org_id == self.org_id,
+                SemanticMapping.attribute_id == draft_attr.id,
+                SemanticMapping.table_name == draft_map.table_name,
+                SemanticMapping.column_name == new_col,
+                SemanticMapping.id != draft_map.id,
+            )
+        )
+        if clash is not None:
+            raise ConflictError("Target column already mapped on this attribute")
+
+        draft_map.column_name = new_col
+        if column_data_type is not None:
+            draft_map.column_data_type = (column_data_type or "").strip() or None
+        draft_map.status = SemanticItemStatus.DRAFT.value
+        draft_map.drift_reason = None
+        await self.session.flush()
+
+        out = SemanticAcceptRemapOut(
+            draft_version_id=draft.id,
+            mapping_id=draft_map.id,
+            attribute_id=draft_attr.id,
+            table_name=draft_map.table_name,
+            old_column=old_col,
+            new_column=new_col,
+            status=draft_map.status,
+        )
+        await self.audit.record(
+            self.audit_ctx,
+            "semantic_mapping.accept_remap",
+            RESOURCE,
+            draft_map.id,
+            {"old_column": old_col, "published_mapping_id": src_map.id},
+            out.model_dump(mode="json"),
+        )
+        return out
+
+    async def accept_remap(
+        self, mapping_id: str, data: SemanticAcceptRemapIn
+    ) -> SemanticAcceptRemapOut:
+        """Apply a remap suggestion onto a draft fork of the active published model.
+
+        Never mutates the published mapping row; Steward must re-publish the draft.
+        """
+        new_col = data.column_name.strip()
+        if not new_col:
+            raise ValidationAppError("column_name is required")
+        src_map, src_attr, src_version = await self._resolve_published_mapping(mapping_id)
+        draft = await self._fork_draft_from_published(src_version)
+        return await self._apply_remap_on_draft(
+            draft=draft,
+            src_map=src_map,
+            src_attr=src_attr,
+            new_col=new_col,
+            column_data_type=data.column_data_type,
+        )
+
+    async def accept_remap_batch(
+        self, data: SemanticAcceptRemapBatchIn
+    ) -> SemanticAcceptRemapBatchOut:
+        """Apply many remap suggestions onto a single draft fork."""
+        resolved: list[
+            tuple[str, SemanticMapping, SemanticAttribute, SemanticModelVersion, str, str | None]
+        ] = []
+        skipped: list[SemanticAcceptRemapBatchSkipped] = []
+        published_version: SemanticModelVersion | None = None
+
+        for item in data.items:
+            new_col = item.column_name.strip()
+            if not new_col:
+                skipped.append(
+                    SemanticAcceptRemapBatchSkipped(
+                        mapping_id=item.mapping_id, reason="empty_column"
+                    )
+                )
+                continue
+            try:
+                src_map, src_attr, src_version = await self._resolve_published_mapping(
+                    item.mapping_id
+                )
+            except (NotFoundError, ValidationAppError) as exc:
+                skipped.append(
+                    SemanticAcceptRemapBatchSkipped(
+                        mapping_id=item.mapping_id, reason=str(exc)
+                    )
+                )
+                continue
+            if published_version is None:
+                published_version = src_version
+            elif published_version.id != src_version.id:
+                skipped.append(
+                    SemanticAcceptRemapBatchSkipped(
+                        mapping_id=item.mapping_id, reason="version_mismatch"
+                    )
+                )
+                continue
+            resolved.append(
+                (
+                    item.mapping_id,
+                    src_map,
+                    src_attr,
+                    src_version,
+                    new_col,
+                    item.column_data_type,
+                )
+            )
+
+        if not resolved:
+            raise ValidationAppError(
+                "No remaps could be applied",
+                detail={"skipped": [s.model_dump() for s in skipped]},
+            )
+
+        assert published_version is not None
+        draft = await self._fork_draft_from_published(published_version)
+        applied: list[SemanticAcceptRemapOut] = []
+        for _mid, src_map, src_attr, _ver, new_col, col_type in resolved:
+            try:
+                out = await self._apply_remap_on_draft(
+                    draft=draft,
+                    src_map=src_map,
+                    src_attr=src_attr,
+                    new_col=new_col,
+                    column_data_type=col_type,
+                )
+                applied.append(out)
+            except (NotFoundError, ConflictError, ValidationAppError) as exc:
+                skipped.append(
+                    SemanticAcceptRemapBatchSkipped(
+                        mapping_id=_mid, reason=str(exc)
+                    )
+                )
+
+        if not applied:
+            raise ValidationAppError(
+                "No remaps could be applied",
+                detail={"skipped": [s.model_dump() for s in skipped]},
+            )
+
+        approved_ids: list[str] = []
+        if data.approve_mappings:
+            for row in applied:
+                draft_map = await self.session.get(SemanticMapping, row.mapping_id)
+                if draft_map is None:
+                    continue
+                draft_map.status = SemanticItemStatus.APPROVED.value
+                draft_map.drift_reason = None
+                approved_ids.append(draft_map.id)
+            await self.session.flush()
+
+        published = False
+        published_version_id: str | None = None
+        if data.publish:
+            pub = await self.publish(draft.id)
+            published = True
+            published_version_id = pub.id
+
+        batch_out = SemanticAcceptRemapBatchOut(
+            draft_version_id=draft.id,
+            applied=applied,
+            skipped=skipped,
+            approved_mapping_ids=approved_ids,
+            published=published,
+            published_version_id=published_version_id,
+        )
+        await self.audit.record(
+            self.audit_ctx,
+            "semantic_mapping.accept_remap_batch",
+            RESOURCE,
+            draft.id,
+            {"count": len(data.items)},
+            {
+                "draft_version_id": draft.id,
+                "applied": len(applied),
+                "skipped": len(skipped),
+                "approved": len(approved_ids),
+                "published": published,
+            },
+        )
+        return batch_out
+
+    async def _fork_draft_from_published(
+        self, published: SemanticModelVersion
+    ) -> SemanticModelVersion:
+        """Deep-copy published semantic graph into a new draft version."""
+        stamp = utcnow().strftime("%Y%m%d-%H%M%S")
+        draft = SemanticModelVersion(
+            org_id=self.org_id,
+            name=f"remap-{stamp}",
+            status=SemanticModelStatus.DRAFT.value,
+            is_active=False,
+            notes=f"fork_of:{published.id}",
+            created_by=self.ctx.user.id,
+        )
+        self.session.add(draft)
+        await self.session.flush()
+
+        entities = list(
+            await self.session.scalars(
+                select(SemanticEntity).where(
+                    SemanticEntity.org_id == self.org_id,
+                    SemanticEntity.version_id == published.id,
+                )
+            )
+        )
+        ent_map: dict[str, str] = {}
+        for e in entities:
+            ne = SemanticEntity(
+                org_id=self.org_id,
+                version_id=draft.id,
+                local_name=e.local_name,
+                label=e.label,
+                description=e.description,
+                object_type=e.object_type,
+                owners=list(e.owners or []),
+                status=e.status,
+                created_by=self.ctx.user.id,
+            )
+            self.session.add(ne)
+            await self.session.flush()
+            ent_map[e.id] = ne.id
+
+        attrs = list(
+            await self.session.scalars(
+                select(SemanticAttribute).where(
+                    SemanticAttribute.org_id == self.org_id,
+                    SemanticAttribute.version_id == published.id,
+                )
+            )
+        )
+        attr_map: dict[str, str] = {}
+        for a in attrs:
+            na = SemanticAttribute(
+                org_id=self.org_id,
+                version_id=draft.id,
+                entity_id=ent_map[a.entity_id],
+                name=a.name,
+                label=a.label,
+                description=a.description,
+                attr_kind=a.attr_kind,
+                unit=a.unit,
+                enum_map=dict(a.enum_map or {}) if a.enum_map else {},
+                labels=dict(a.labels or {}) if a.labels else {},
+                compute_expr=a.compute_expr,
+                compute_inputs=list(a.compute_inputs or []),
+                status=a.status,
+                created_by=self.ctx.user.id,
+            )
+            self.session.add(na)
+            await self.session.flush()
+            attr_map[a.id] = na.id
+
+        maps = list(
+            await self.session.scalars(
+                select(SemanticMapping).where(
+                    SemanticMapping.org_id == self.org_id,
+                    SemanticMapping.version_id == published.id,
+                )
+            )
+        )
+        for m in maps:
+            self.session.add(
+                SemanticMapping(
+                    org_id=self.org_id,
+                    version_id=draft.id,
+                    attribute_id=attr_map[m.attribute_id],
+                    source_id=m.source_id,
+                    table_name=m.table_name,
+                    column_name=m.column_name,
+                    column_data_type=m.column_data_type,
+                    source_of_truth=bool(m.source_of_truth),
+                    freshness_sla_seconds=m.freshness_sla_seconds,
+                    status=m.status,
+                    drift_reason=m.drift_reason,
+                    created_by=self.ctx.user.id,
+                )
+            )
+
+        evidences = list(
+            await self.session.scalars(
+                select(SemanticEvidence).where(
+                    SemanticEvidence.org_id == self.org_id,
+                    SemanticEvidence.version_id == published.id,
+                )
+            )
+        )
+        for ev in evidences:
+            target_id = ev.target_id
+            if ev.target_kind == "entity":
+                target_id = ent_map.get(ev.target_id, ev.target_id)
+            elif ev.target_kind == "attribute":
+                target_id = attr_map.get(ev.target_id, ev.target_id)
+            self.session.add(
+                SemanticEvidence(
+                    org_id=self.org_id,
+                    version_id=draft.id,
+                    target_kind=ev.target_kind,
+                    target_id=target_id,
+                    evidence_kind=ev.evidence_kind,
+                    evidence_id=ev.evidence_id,
+                    note=ev.note,
+                    created_by=self.ctx.user.id,
+                )
+            )
+
+        metrics = list(
+            await self.session.scalars(
+                select(SemanticMetric).where(
+                    SemanticMetric.org_id == self.org_id,
+                    SemanticMetric.version_id == published.id,
+                )
+            )
+        )
+        metric_map: dict[str, str] = {}
+        for met in metrics:
+            num = dict(met.numerator) if isinstance(met.numerator, dict) else met.numerator
+            den = (
+                dict(met.denominator) if isinstance(met.denominator, dict) else met.denominator
+            )
+            if isinstance(num, dict) and num.get("attribute_id") in attr_map:
+                num = {**num, "attribute_id": attr_map[str(num["attribute_id"])]}
+            if isinstance(den, dict) and den.get("attribute_id") in attr_map:
+                den = {**den, "attribute_id": attr_map[str(den["attribute_id"])]}
+            time_id = met.time_dimension_attribute_id
+            if time_id and time_id in attr_map:
+                time_id = attr_map[time_id]
+            nm = SemanticMetric(
+                org_id=self.org_id,
+                version_id=draft.id,
+                code=met.code,
+                name=met.name,
+                description=met.description,
+                aliases=list(met.aliases or []),
+                language=met.language,
+                owners=list(met.owners or []),
+                status=met.status,
+                aggregation=met.aggregation,
+                formula=met.formula,
+                numerator=num,
+                denominator=den,
+                expression=met.expression,
+                unit=met.unit,
+                precision=met.precision,
+                time_dimension_attribute_id=time_id,
+                default_time_grain=met.default_time_grain,
+                supported_time_grains=list(met.supported_time_grains or []),
+                default_filters=list(met.default_filters or []),
+                required_filters=list(met.required_filters or []),
+                allowed_filters=list(met.allowed_filters or []),
+                created_by=self.ctx.user.id,
+            )
+            self.session.add(nm)
+            await self.session.flush()
+            metric_map[met.id] = nm.id
+
+        deps = list(
+            await self.session.scalars(
+                select(SemanticMetricDependency).where(
+                    SemanticMetricDependency.org_id == self.org_id,
+                    SemanticMetricDependency.version_id == published.id,
+                )
+            )
+        )
+        for d in deps:
+            ref = d.ref_id
+            if d.dep_kind == "attribute" and ref in attr_map:
+                ref = attr_map[ref]
+            elif d.dep_kind == "entity" and ref in ent_map:
+                ref = ent_map[ref]
+            self.session.add(
+                SemanticMetricDependency(
+                    org_id=self.org_id,
+                    version_id=draft.id,
+                    metric_id=metric_map[d.metric_id],
+                    dep_kind=d.dep_kind,
+                    ref_id=ref,
+                    role=d.role,
+                    alias=d.alias,
+                )
+            )
+
+        await self.session.flush()
+        await self.audit.record(
+            self.audit_ctx,
+            "semantic_model.fork_draft",
+            RESOURCE,
+            draft.id,
+            {"from_version_id": published.id},
+            self._version_out(draft).model_dump(mode="json"),
+        )
+        return draft
 
     async def _get_version_row(self, version_id: str) -> SemanticModelVersion:
         row = await self.session.scalar(
@@ -1056,9 +1673,11 @@ class OntologyStudioService(BaseService):
             source_id=row.source_id,
             table_name=row.table_name,
             column_name=row.column_name,
+            column_data_type=row.column_data_type,
             source_of_truth=bool(row.source_of_truth),
             freshness_sla_seconds=row.freshness_sla_seconds,
             status=row.status,
+            drift_reason=row.drift_reason,
             created_at=row.created_at,
             updated_at=row.updated_at,
         )

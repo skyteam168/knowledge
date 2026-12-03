@@ -73,6 +73,9 @@ class TerminologyService(BaseService):
             canonical_name=entity.canonical_name,
             entity_type=entity.entity_type,
             description=entity.description,
+            english_name=entity.english_name,
+            business_abbr=entity.business_abbr,
+            source=entity.source,
             status=entity.status,
             aliases=[
                 TerminologyAliasOut(
@@ -219,12 +222,40 @@ class TerminologyService(BaseService):
             for r in rows
         ]
 
+    async def delete_relation(self, relation_id: str) -> None:
+        row = await self.session.scalar(
+            select(TerminologyRelation).where(
+                TerminologyRelation.org_id == self.org_id,
+                TerminologyRelation.id == relation_id,
+            )
+        )
+        if row is None:
+            raise NotFoundError("Terminology relation not found")
+        before = {
+            "from_id": row.from_id,
+            "to_id": row.to_id,
+            "kind": row.kind,
+        }
+        await self.session.delete(row)
+        await self.session.flush()
+        await self.audit.record(
+            self.audit_ctx,
+            "terminology.relation.delete",
+            RESOURCE_RELATION,
+            relation_id,
+            before,
+            None,
+        )
+
     async def create_entity(self, data: TerminologyEntityCreate) -> TerminologyEntityOut:
         entity = TerminologyEntity(
             org_id=self.org_id,
             canonical_name=data.canonical_name.strip(),
             entity_type=self._validate_type(data.entity_type),
             description=(data.description.strip() if data.description else None),
+            english_name=(data.english_name.strip() if data.english_name else None),
+            business_abbr=(data.business_abbr.strip() if data.business_abbr else None),
+            source=(data.source.strip() if data.source else None),
             status=self._validate_status(data.status),
         )
         self.repo.add(entity)
@@ -272,6 +303,9 @@ class TerminologyService(BaseService):
             "canonical_name": entity.canonical_name,
             "entity_type": entity.entity_type,
             "status": entity.status,
+            "english_name": entity.english_name,
+            "business_abbr": entity.business_abbr,
+            "source": entity.source,
         }
         if data.canonical_name is not None:
             entity.canonical_name = data.canonical_name.strip()
@@ -279,6 +313,12 @@ class TerminologyService(BaseService):
             entity.entity_type = self._validate_type(data.entity_type)
         if data.description is not None:
             entity.description = data.description.strip() or None
+        if data.english_name is not None:
+            entity.english_name = data.english_name.strip() or None
+        if data.business_abbr is not None:
+            entity.business_abbr = data.business_abbr.strip() or None
+        if data.source is not None:
+            entity.source = data.source.strip() or None
         if data.status is not None:
             entity.status = self._validate_status(data.status)
         await self.session.flush()
@@ -292,6 +332,9 @@ class TerminologyService(BaseService):
                 "canonical_name": entity.canonical_name,
                 "entity_type": entity.entity_type,
                 "status": entity.status,
+                "english_name": entity.english_name,
+                "business_abbr": entity.business_abbr,
+                "source": entity.source,
             },
         )
         await self.session.commit()

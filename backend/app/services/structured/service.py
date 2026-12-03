@@ -59,6 +59,7 @@ from app.schemas.structured import (
     StructuredObjectAclUpdate,
     StructuredRecordCreate,
     StructuredRecordOut,
+    StructuredRecordUpdate,
     StructuredResolveOut,
     StructuredSourceCreate,
     StructuredSourceOut,
@@ -672,8 +673,28 @@ class StructuredService(BaseService):
 
     # ---- generic records ----------------------------------------------------------
 
-    @staticmethod
-    def _record_out(row: StructuredRecord) -> StructuredRecordOut:
+    async def _apply_eng_data_rules(
+        self, object_type: str, attrs: dict[str, Any]
+    ) -> dict[str, list[str]]:
+        """QONT7.2: evaluate eng data rules matched by type name on current versions."""
+        from app.services.ontology_eng.service import OntologyEngService
+
+        eng = OntologyEngService(self.session, self.ctx, self.authz_cache)
+        result = await eng.evaluate_data_rules_for_object_type_name(
+            object_type, attrs, raise_on_error=True
+        )
+        return {
+            "warnings": list(result.warnings),
+            "hints": list(result.hints),
+        }
+
+    def _record_out(
+        self,
+        row: StructuredRecord,
+        *,
+        warnings: list[str] | None = None,
+        hints: list[str] | None = None,
+    ) -> StructuredRecordOut:
         return StructuredRecordOut(
             id=row.id,
             domain_id=row.domain_id,
@@ -688,6 +709,8 @@ class StructuredService(BaseService):
             ended_at=row.ended_at,
             event_type=row.event_type,
             attrs=dict(row.attrs or {}),
+            warnings=list(warnings or []),
+            hints=list(hints or []),
             created_by=row.created_by,
             created_at=row.created_at,
             updated_at=row.updated_at,
@@ -751,6 +774,7 @@ class StructuredService(BaseService):
             raise NotFoundError("Source not found")
         attrs = dict(data.attrs or {})
         self._require_valid_attrs(object_type, attrs)
+        gate = await self._apply_eng_data_rules(object_type, attrs)
         parent_type = (data.parent_object_type or "").strip().lower() or None
         parent_ext = (data.parent_external_id or "").strip() or None
         if parent_type is None and parent_ext is None:
@@ -784,15 +808,63 @@ class StructuredService(BaseService):
         )
         self.repo.add_record(row)
         await self.session.flush()
+        out = self._record_out(
+            row, warnings=gate.get("warnings"), hints=gate.get("hints")
+        )
         await self.audit.record(
             self.audit_ctx,
             "structured_record.create",
             RESOURCE_RECORD,
             row.id,
             None,
-            self._record_out(row).model_dump(mode="json"),
+            out.model_dump(mode="json"),
         )
-        return self._record_out(row)
+        return out
+
+    async def update_record(
+        self, record_id: str, data: StructuredRecordUpdate
+    ) -> StructuredRecordOut:
+        row = await self.repo.get_record(self.org_id, record_id)
+        if row is None:
+            raise NotFoundError("Structured record not found")
+        await self.object_acl.require_write(self.ctx.user, row.id)
+        before = self._record_out(row).model_dump(mode="json")
+        if data.title is not None:
+            row.title = data.title.strip()
+        if data.status is not None:
+            row.status = data.status.strip() or "active"
+        if data.attrs is not None:
+            attrs = dict(data.attrs)
+            self._require_valid_attrs(row.object_type, attrs)
+            row.attrs = attrs
+            occurred_at, ended_at, event_type = self._timeline_denorm(
+                row.object_type, attrs
+            )
+            row.occurred_at = occurred_at
+            row.ended_at = ended_at
+            row.event_type = event_type
+        parent_type = data.parent_object_type
+        parent_ext = data.parent_external_id
+        if parent_type is not None or parent_ext is not None:
+            pt = (parent_type or "").strip().lower() or None
+            pe = (parent_ext or "").strip() or None
+            if (pt is None) ^ (pe is None):
+                raise ValidationAppError(
+                    "parent_object_type and parent_external_id must be set together"
+                )
+            row.parent_object_type = pt
+            row.parent_external_id = pe
+        await self.session.flush()
+        out = self._record_out(row)
+        await self.audit.record(
+            self.audit_ctx,
+            "structured_record.update",
+            RESOURCE_RECORD,
+            row.id,
+            before,
+            out.model_dump(mode="json"),
+        )
+        return out
 
     # ---- equipment listings -------------------------------------------------------
 

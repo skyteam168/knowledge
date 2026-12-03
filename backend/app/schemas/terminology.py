@@ -16,6 +16,9 @@ class TerminologyEntityOut(BaseModel):
     canonical_name: str
     entity_type: str
     description: str | None
+    english_name: str | None = None
+    business_abbr: str | None = None
+    source: str | None = None
     status: str
     aliases: list[TerminologyAliasOut] = Field(default_factory=list)
     created_at: datetime
@@ -26,6 +29,9 @@ class TerminologyEntityCreate(BaseModel):
     canonical_name: str = Field(min_length=1, max_length=256)
     entity_type: str = Field(default="other", max_length=32)
     description: str | None = Field(default=None, max_length=4000)
+    english_name: str | None = Field(default=None, max_length=256)
+    business_abbr: str | None = Field(default=None, max_length=64)
+    source: str | None = Field(default=None, max_length=256)
     status: str = Field(default="active", max_length=16)
     aliases: list[str] = Field(default_factory=list, max_length=50)
 
@@ -34,6 +40,9 @@ class TerminologyEntityUpdate(BaseModel):
     canonical_name: str | None = Field(default=None, min_length=1, max_length=256)
     entity_type: str | None = Field(default=None, max_length=32)
     description: str | None = Field(default=None, max_length=4000)
+    english_name: str | None = Field(default=None, max_length=256)
+    business_abbr: str | None = Field(default=None, max_length=64)
+    source: str | None = Field(default=None, max_length=256)
     status: str | None = Field(default=None, max_length=16)
 
 

@@ -7,6 +7,7 @@ export default {
     domains: '业务域',
     createDomain: '新建业务域',
     createRecord: '新建记录',
+    editRecord: '编辑记录',
     createSource: '新建数据源',
     deleteSource: '删除数据源',
     deleteSourceConfirm:
@@ -151,6 +152,7 @@ export default {
     domains: 'Domains',
     createDomain: 'New domain',
     createRecord: 'New record',
+    editRecord: 'Edit record',
     createSource: 'New source',
     deleteSource: 'Delete source',
     deleteSourceConfirm:
@@ -299,6 +301,7 @@ export default {
     domains: 'Miền nghiệp vụ',
     createDomain: 'Miền mới',
     createRecord: 'Bản ghi mới',
+    editRecord: 'Sửa bản ghi',
     createSource: 'Nguồn dữ liệu mới',
     deleteSource: 'Xóa nguồn',
     deleteSourceConfirm:

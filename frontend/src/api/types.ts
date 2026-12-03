@@ -2193,6 +2193,8 @@ export type TerminologyEntityType =
   | 'other'
   | 'component'
   | 'failure_mode'
+  | 'material'
+  | 'product'
 
 export type TerminologyStatus = 'active' | 'disabled'
 
@@ -2209,6 +2211,9 @@ export interface TerminologyEntity {
   canonical_name: string
   entity_type: TerminologyEntityType | string
   description: string | null
+  english_name: string | null
+  business_abbr: string | null
+  source: string | null
   status: TerminologyStatus | string
   aliases: TerminologyAlias[]
   created_at: string
@@ -2219,6 +2224,9 @@ export interface TerminologyEntityCreate {
   canonical_name: string
   entity_type?: string
   description?: string | null
+  english_name?: string | null
+  business_abbr?: string | null
+  source?: string | null
   status?: string
   aliases?: string[]
 }
@@ -2227,12 +2235,33 @@ export interface TerminologyEntityUpdate {
   canonical_name?: string
   entity_type?: string
   description?: string | null
+  english_name?: string | null
+  business_abbr?: string | null
+  source?: string | null
   status?: string
 }
 
 export interface TerminologyAliasCreate {
   alias: string
   lang?: string
+}
+
+export type TerminologyRelationKind = 'inherits' | 'contains' | 'related'
+
+export interface TerminologyRelation {
+  id: string
+  from_id: string
+  to_id: string
+  kind: TerminologyRelationKind | string
+  created_by?: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface TerminologyRelationCreate {
+  from_id: string
+  to_id: string
+  kind: TerminologyRelationKind | string
 }
 
 export interface ConceptGraphNode {
@@ -2364,6 +2393,14 @@ export interface StructuredRecordCreate {
   parent_external_id?: string | null
 }
 
+export interface StructuredRecordUpdate {
+  title?: string
+  status?: string
+  attrs?: Record<string, unknown>
+  parent_object_type?: string | null
+  parent_external_id?: string | null
+}
+
 export interface StructuredAttrDef {
   name: string
   kind: string
@@ -2483,7 +2520,8 @@ export interface StructuredResolve {
 
 /** Ontology Studio (semantic layer) */
 
-export type SemanticItemStatus = 'draft' | 'approved' | 'rejected'
+export type SemanticItemStatus =
+  'draft' | 'approved' | 'rejected' | 'archived' | 'stale' | 'invalid'
 export type SemanticVersionStatus = 'draft' | 'published' | 'archived'
 
 export interface SemanticVersion {
@@ -2592,9 +2630,11 @@ export interface SemanticMapping {
   source_id: string | null
   table_name: string
   column_name: string
+  column_data_type?: string | null
   source_of_truth?: boolean
   freshness_sla_seconds?: number | null
   status: SemanticItemStatus | string
+  drift_reason?: string | null
   created_at: string
   updated_at: string
 }
@@ -2603,8 +2643,138 @@ export interface SemanticMappingCreate {
   table_name: string
   column_name: string
   source_id?: string | null
+  column_data_type?: string | null
   source_of_truth?: boolean
   freshness_sla_seconds?: number | null
+}
+
+export interface SchemaDriftCheckIn {
+  source_id: string
+  table_name?: string | null
+  current_tables?: Array<{
+    name: string
+    columns: Array<{ name: string; data_type?: string | null; nullable?: boolean | null }>
+  }>
+}
+
+export interface SchemaDriftRemapCandidate {
+  column_name: string
+  data_type?: string | null
+  score: number
+  reason: string
+}
+
+export interface SchemaDriftRemapSuggestion {
+  mapping_id: string
+  attribute_id: string
+  attribute_name?: string | null
+  table_name: string
+  old_column: string
+  candidates: SchemaDriftRemapCandidate[]
+}
+
+export interface SchemaDriftCheckOut {
+  status: string
+  source_id: string
+  source_name?: string | null
+  version_id?: string | null
+  summary: {
+    missing_columns: number
+    type_changed: number
+    new_columns: number
+    affected_mappings: number
+    healed_mappings?: number
+  }
+  changes: Array<Record<string, unknown>>
+  affected_mappings: Array<Record<string, unknown>>
+  healed_mappings?: Array<Record<string, unknown>>
+  remap_suggestions?: SchemaDriftRemapSuggestion[]
+  schema_source?: string | null
+}
+
+export interface SemanticMetricOperand {
+  attribute_id: string
+  aggregation: string
+  alias?: string | null
+}
+
+export interface SemanticMetricDependency {
+  id: string
+  metric_id: string
+  version_id: string
+  dep_kind: string
+  ref_id: string
+  role: string
+  alias?: string | null
+  local_name?: string | null
+  label?: string | null
+  mappings?: Array<Record<string, unknown>>
+}
+
+export interface SemanticMetric {
+  id: string
+  version_id: string
+  code: string
+  name: string
+  description: string | null
+  aliases: string[]
+  language: string
+  owners: string[]
+  status: SemanticItemStatus | string
+  aggregation: string
+  formula: string
+  numerator?: SemanticMetricOperand | null
+  denominator?: SemanticMetricOperand | null
+  expression?: string | null
+  unit?: string | null
+  precision?: number | null
+  time_dimension_attribute_id?: string | null
+  default_time_grain: string
+  supported_time_grains: string[]
+  default_filters: unknown[]
+  required_filters: string[]
+  allowed_filters: string[]
+  dependencies: SemanticMetricDependency[]
+  created_by?: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface SemanticMetricCreate {
+  code: string
+  name: string
+  description?: string | null
+  aliases?: string[]
+  language?: string
+  owners?: string[]
+  aggregation: string
+  formula: string
+  numerator?: SemanticMetricOperand | null
+  denominator?: SemanticMetricOperand | null
+  expression?: string | null
+  unit?: string | null
+  precision?: number | null
+  time_dimension_attribute_id?: string | null
+  default_time_grain?: string
+  supported_time_grains?: string[]
+  default_filters?: unknown[]
+  required_filters?: string[]
+  allowed_filters?: string[]
+  dependencies?: Array<{
+    dep_kind: string
+    ref_id: string
+    role: string
+    alias?: string | null
+  }>
+}
+
+export interface SemanticMetricUpdate {
+  name?: string | null
+  description?: string | null
+  aliases?: string[] | null
+  formula?: string | null
+  unit?: string | null
+  precision?: number | null
 }
 
 export interface SemanticVersionDetail extends SemanticVersion {
@@ -2612,6 +2782,7 @@ export interface SemanticVersionDetail extends SemanticVersion {
   attributes: SemanticAttribute[]
   mappings: SemanticMapping[]
   evidences?: SemanticEvidence[]
+  metrics?: SemanticMetric[]
 }
 
 export interface SchemaColumnIn {
@@ -2774,6 +2945,7 @@ export interface SemanticBatchStatusIn {
   entity_ids?: string[]
   attribute_ids?: string[]
   mapping_ids?: string[]
+  metric_ids?: string[]
   status: SemanticItemStatus
 }
 
@@ -2781,6 +2953,7 @@ export interface SemanticBatchStatusOut {
   entities_updated: number
   attributes_updated: number
   mappings_updated: number
+  metrics_updated?: number
 }
 
 export interface CanonicalEntity {
@@ -2939,4 +3112,445 @@ export interface ActionExecutionListItem {
   result?: Record<string, unknown>
   created_at: string
   duration_ms?: number | null
+}
+
+/** Ontology engineering projects (QONT1). */
+export interface OntologyEngProject {
+  id: string
+  name: string
+  namespace: string
+  description: string | null
+  current_version_id: string | null
+  current_version_label: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface OntologyEngProjectCreate {
+  name: string
+  namespace: string
+  description?: string | null
+}
+
+export interface OntologyEngProjectUpdate {
+  name?: string
+  namespace?: string
+  description?: string | null
+}
+
+export interface OntologyEngVersion {
+  id: string
+  project_id: string
+  version_label: string
+  base_version_id: string | null
+  enabled: boolean
+  is_current: boolean
+  description: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface OntologyEngVersionCreate {
+  version_label: string
+  base_version_id?: string | null
+  description?: string | null
+  make_current?: boolean
+}
+
+export interface OntologyEngVersionUpdate {
+  description?: string | null
+  enabled?: boolean
+}
+
+export interface OntologyEngType {
+  id: string
+  project_id: string
+  version_id: string
+  name: string
+  term_id: string | null
+  parent_id: string | null
+  color: string | null
+  display_order: number
+  description: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface OntologyEngTypeCreate {
+  name?: string | null
+  term_id?: string | null
+  parent_id?: string | null
+  color?: string | null
+  display_order?: number
+  description?: string | null
+  goal_ids?: string[]
+}
+
+export interface OntologyEngTypeUpdate {
+  parent_id?: string | null
+  color?: string | null
+  display_order?: number
+  description?: string | null
+  clear_parent?: boolean
+}
+
+export interface OntologyEngTypeDetail extends OntologyEngType {
+  attrs: OntologyEngTypeAttr[]
+  goals: OntologyEngGoal[]
+}
+
+export type OntologyEngDatatypeKind = 'text' | 'integer' | 'decimal' | 'boolean' | 'date' | 'enum'
+
+export interface OntologyEngEnum {
+  id: string
+  project_id: string | null
+  name: string
+  description: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface OntologyEngEnumCreate {
+  name: string
+  scope?: 'project' | 'global'
+  description?: string | null
+}
+
+export interface OntologyEngEnumItem {
+  id: string
+  enum_id: string
+  label: string
+  key: string
+  sort_order: number
+  enabled: boolean
+  description: string | null
+  note: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface OntologyEngEnumItemCreate {
+  label: string
+  key: string
+  sort_order?: number
+  enabled?: boolean
+  description?: string | null
+  note?: string | null
+}
+
+export interface OntologyEngBusinessDatatype {
+  id: string
+  project_id: string | null
+  name: string
+  kind: OntologyEngDatatypeKind | string
+  config: Record<string, unknown>
+  enum_id: string | null
+  description: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface OntologyEngBusinessDatatypeCreate {
+  name: string
+  kind: OntologyEngDatatypeKind | string
+  scope?: 'project' | 'global'
+  config?: Record<string, unknown>
+  description?: string | null
+}
+
+export interface OntologyEngEnumDetail extends OntologyEngEnum {
+  items: OntologyEngEnumItem[]
+  referencing_datatypes: OntologyEngBusinessDatatype[]
+}
+
+export type OntologyEngAttrRefKind = 'platform' | 'business'
+
+export interface OntologyEngTypeAttr {
+  id: string
+  type_id: string
+  name: string
+  code: string
+  description: string | null
+  ref_kind: OntologyEngAttrRefKind | string
+  platform_type: string | null
+  business_datatype_id: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface OntologyEngTypeAttrCreate {
+  name: string
+  code: string
+  description?: string | null
+  ref_kind: OntologyEngAttrRefKind | string
+  platform_type?: string | null
+  business_datatype_id?: string | null
+}
+
+export interface OntologyEngRelation {
+  id: string
+  project_id: string
+  version_id: string
+  name: string
+  from_type_id: string | null
+  to_type_id: string | null
+  reversible: boolean
+  reverse_name: string | null
+  description: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface OntologyEngRelationCreate {
+  name: string
+  from_type_id?: string | null
+  to_type_id?: string | null
+  reversible?: boolean
+  reverse_name?: string | null
+  description?: string | null
+  goal_ids?: string[]
+}
+
+export interface OntologyEngRelationDetail extends OntologyEngRelation {
+  goals: OntologyEngGoal[]
+  edges: OntologyEngRelationEdge[]
+}
+
+export interface OntologyEngRelationEdge {
+  id: string
+  relation_id: string
+  from_type_id: string
+  to_type_id: string
+  from_ref: string
+  to_ref: string
+  warnings?: string[]
+  created_at: string
+  updated_at: string
+}
+
+export type OntologyEngAxiomKind =
+  'subtype' | 'equivalent' | 'disjoint' | 'domain_range' | 'attr_range'
+
+export type OntologyEngAxiomLevel = 'hint' | 'warning' | 'error'
+
+export interface OntologyEngAxiom {
+  id: string
+  project_id: string
+  version_id: string
+  kind: OntologyEngAxiomKind | string
+  level: OntologyEngAxiomLevel | string
+  subject_type_id: string
+  config: Record<string, unknown>
+  description: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface OntologyEngAxiomCreate {
+  kind: OntologyEngAxiomKind | string
+  level?: OntologyEngAxiomLevel | string
+  subject_type_id: string
+  config?: Record<string, unknown>
+  description?: string | null
+}
+
+export type OntologyEngDataRuleConditionKind = 'required' | 'enum' | 'range' | 'format'
+export type OntologyEngDataRuleCombinator = 'or' | 'and'
+
+export interface OntologyEngDataRuleCondition {
+  id: string
+  rule_id: string
+  kind: OntologyEngDataRuleConditionKind | string
+  field_code: string
+  config: Record<string, unknown>
+  sort_order: number
+  created_at: string
+  updated_at: string
+}
+
+export interface OntologyEngDataRuleConditionIn {
+  kind: OntologyEngDataRuleConditionKind | string
+  field_code: string
+  config?: Record<string, unknown>
+  sort_order?: number
+}
+
+export interface OntologyEngDataRule {
+  id: string
+  project_id: string
+  version_id: string
+  type_id: string
+  name: string
+  combinator: OntologyEngDataRuleCombinator | string
+  level: OntologyEngAxiomLevel | string
+  fail_message: string
+  enabled: boolean
+  description: string | null
+  conditions: OntologyEngDataRuleCondition[]
+  created_at: string
+  updated_at: string
+}
+
+export interface OntologyEngDataRuleCreate {
+  name: string
+  type_id: string
+  combinator?: OntologyEngDataRuleCombinator | string
+  level?: OntologyEngAxiomLevel | string
+  fail_message: string
+  enabled?: boolean
+  description?: string | null
+  conditions: OntologyEngDataRuleConditionIn[]
+}
+
+export type OntologyEngAiTaskStatus = 'pending' | 'succeeded' | 'failed'
+
+export interface OntologyEngAiTask {
+  id: string
+  project_id: string
+  version_id: string
+  name: string
+  description: string | null
+  status: OntologyEngAiTaskStatus | string
+  fail_reason: string | null
+  candidate_count: number
+  source_kind: string | null
+  document_id: string | null
+  file_name: string | null
+  file_size: number | null
+  content_type: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface OntologyEngAiTaskCreate {
+  name: string
+  description?: string | null
+}
+
+export interface OntologyEngAiEvidence {
+  ref: string
+  kind: string
+  file_name: string
+  page: number | null
+  chapter: string | null
+  paragraph_index: number | null
+  text: string
+}
+
+export interface OntologyEngAiRound {
+  round_no: number
+  round_key: string
+  model_name: string
+  duration_ms: number
+  summary: string
+  thinking: string
+  status: string
+  error: string | null
+  candidate_count: number
+}
+
+export interface OntologyEngAiCandidate {
+  id: string
+  round_no: number
+  kind: string
+  name: string
+  payload: Record<string, unknown>
+  evidence_refs: string[]
+  adopt_status: string
+  adopted_id: string | null
+}
+
+export interface OntologyEngAiPipeline {
+  task: OntologyEngAiTask
+  evidence: OntologyEngAiEvidence[]
+  rounds: OntologyEngAiRound[]
+  candidates: OntologyEngAiCandidate[]
+}
+
+export interface OntologyEngQualityIssue {
+  code: string
+  severity: string
+  target_kind: string
+  target_id: string
+  message: string
+}
+
+export interface OntologyEngQualityGoal {
+  goal_id: string
+  question: string
+  linked: boolean
+  coverage: string
+}
+
+export interface OntologyEngQualityReport {
+  run_id: string
+  started_at: string | null
+  pass_rate: number
+  issue_count: number
+  severe_count: number
+  general_count: number
+  goal_coverage_rate: number
+  issues: OntologyEngQualityIssue[]
+  goals: OntologyEngQualityGoal[]
+}
+
+export interface OntologyEngQualityExport {
+  run_id: string
+  started_at: string
+  issues: OntologyEngQualityIssue[]
+}
+
+export type OntologyEngGoalPriority = 'high' | 'medium' | 'low'
+export type OntologyEngGoalVerifyStatus = 'covered' | 'pending' | 'uncovered'
+
+export interface OntologyEngGoal {
+  id: string
+  project_id: string
+  version_id: string
+  question: string
+  question_source: string | null
+  business_scenario: string | null
+  priority: OntologyEngGoalPriority | string
+  acceptance_criteria: string | null
+  verify_status: OntologyEngGoalVerifyStatus | string
+  created_at: string
+  updated_at: string
+}
+
+export interface OntologyEngGoalCreate {
+  question: string
+  question_source?: string | null
+  business_scenario?: string | null
+  priority?: OntologyEngGoalPriority | string
+  acceptance_criteria?: string | null
+}
+
+export interface OntologyEngGoalUpdate {
+  question?: string
+  question_source?: string | null
+  business_scenario?: string | null
+  priority?: OntologyEngGoalPriority | string
+  acceptance_criteria?: string | null
+}
+
+export interface OntologyEngGoalVerification {
+  id: string
+  goal_id: string
+  name: string
+  result: 'covered' | 'uncovered' | string
+  note: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface OntologyEngGoalVerificationCreate {
+  name: string
+  result: 'covered' | 'uncovered' | string
+  note?: string | null
+}
+
+export interface OntologyEngGoalDetail extends OntologyEngGoal {
+  types: OntologyEngType[]
+  relations: OntologyEngRelation[]
+  verifications: OntologyEngGoalVerification[]
 }

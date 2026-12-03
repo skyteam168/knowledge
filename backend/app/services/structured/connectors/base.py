@@ -43,11 +43,34 @@ class SparePartRow(BaseModel):
     meta: dict[str, Any] = Field(default_factory=dict)
 
 
+class RecordRow(BaseModel):
+    """Generic structured_records upsert row (non-equipment domains)."""
+
+    object_type: str = Field(min_length=1, max_length=64)
+    external_id: str = Field(min_length=1, max_length=64)
+    title: str = Field(min_length=1, max_length=512)
+    status: str = Field(default="active", max_length=32)
+    attrs: dict[str, Any] = Field(default_factory=dict)
+    domain_code: str = Field(default="material", max_length=64)
+
+
 class EquipmentSnapshot(BaseModel):
     devices: list[DeviceRow] = Field(default_factory=list)
     work_orders: list[WorkOrderRow] = Field(default_factory=list)
     spare_parts: list[SparePartRow] = Field(default_factory=list)
+    records: list[RecordRow] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
+
+
+class RecordSyncConfig(BaseModel):
+    """When sync_target=records, map one SQL table into structured_records."""
+
+    domain_code: str = Field(default="material", min_length=1, max_length=64)
+    object_type: str = Field(min_length=1, max_length=64)
+    external_id: str = Field(min_length=1, max_length=128)
+    title: str = Field(min_length=1, max_length=128)
+    status: str | None = Field(default=None, max_length=128)
+    attrs: list[str] = Field(default_factory=list, max_length=64)
 
 
 class CsvPaths(BaseModel):
@@ -163,6 +186,8 @@ class StructuredConnectorConfig(BaseModel):
 
     connector: Literal["csv", "rest", "mysql", "postgres", "mongo", "mssql"]
     sync_interval_minutes: int = Field(default=0, ge=0, le=10080)
+    sync_target: Literal["equipment", "records"] = "equipment"
+    record_sync: RecordSyncConfig | None = None
     csv: CsvPaths | None = None
     rest: RestConfig | None = None
     mysql: MysqlConfig | None = None
@@ -200,6 +225,8 @@ class StructuredConnectorConfig(BaseModel):
                 raise ValueError(
                     "mssql connector requires mssql.{host,database,user,table}"
                 )
+        if self.sync_target == "records" and self.record_sync is None:
+            raise ValueError("sync_target=records requires record_sync.{object_type,external_id,title}")
         return self
 
 

@@ -10,7 +10,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings, get_settings
 from app.core.exceptions import NotFoundError, ValidationAppError
-from app.models import EquipDevice, EquipSparePart, EquipWorkOrder, StructuredSource
+from app.models import (
+    EquipDevice,
+    EquipSparePart,
+    EquipWorkOrder,
+    StructuredDomain,
+    StructuredDomainKind,
+    StructuredRecord,
+    StructuredSource,
+)
 from app.repositories.structured_repo import StructuredRepository
 from app.services.structured.connectors.base import (
     EquipmentSnapshot,
@@ -138,7 +146,13 @@ class StructuredSyncExecutor:
             "devices": _counter(),
             "work_orders": _counter(),
             "spare_parts": _counter(),
+            "records": _counter(),
         }
+
+        if snapshot.records:
+            await self._apply_records(
+                org_id, source, snapshot.records, stats=stats, dry_run=dry_run
+            )
 
         for row in snapshot.devices:
             existing = await self.repo.get_device_by_external(
@@ -250,6 +264,79 @@ class StructuredSyncExecutor:
         if not dry_run:
             await self.session.flush()
         return stats
+
+    async def _ensure_domain(
+        self, org_id: str, domain_code: str
+    ) -> StructuredDomain:
+        code = (domain_code or "material").strip().lower() or "material"
+        domain = await self.repo.get_domain_by_code(org_id, code)
+        if domain is not None:
+            return domain
+        domain = StructuredDomain(
+            org_id=org_id,
+            code=code,
+            name=code,
+            kind=StructuredDomainKind.GENERIC.value,
+            description=f"Auto-created by record sync ({code})",
+        )
+        self.repo.add_domain(domain)
+        await self.session.flush()
+        return domain
+
+    async def _apply_records(
+        self,
+        org_id: str,
+        source: StructuredSource,
+        rows: list[Any],
+        *,
+        stats: dict[str, Any],
+        dry_run: bool,
+    ) -> None:
+        domain_cache: dict[str, StructuredDomain] = {}
+        for row in rows:
+            code = str(getattr(row, "domain_code", None) or "material")
+            if code not in domain_cache:
+                domain_cache[code] = await self._ensure_domain(org_id, code)
+            domain = domain_cache[code]
+            object_type = str(row.object_type).strip().lower()
+            external_id = str(row.external_id).strip()
+            existing = await self.repo.get_record_by_external(
+                org_id, object_type, external_id, source_id=source.id
+            )
+            title = str(row.title).strip()
+            status = str(row.status or "active").strip() or "active"
+            attrs = dict(row.attrs or {})
+            if existing is None:
+                stats["records"]["created"] += 1
+                if not dry_run:
+                    self.repo.add_record(
+                        StructuredRecord(
+                            org_id=org_id,
+                            domain_id=domain.id,
+                            source_id=source.id,
+                            object_type=object_type,
+                            external_id=external_id,
+                            title=title,
+                            status=status,
+                            attrs=attrs,
+                        )
+                    )
+            else:
+                changed = (
+                    existing.title != title
+                    or existing.status != status
+                    or dict(existing.attrs or {}) != attrs
+                    or existing.domain_id != domain.id
+                )
+                if changed:
+                    stats["records"]["updated"] += 1
+                    if not dry_run:
+                        existing.title = title
+                        existing.status = status
+                        existing.attrs = attrs
+                        existing.domain_id = domain.id
+                else:
+                    stats["records"]["unchanged"] += 1
 
 
 async def due_structured_sources(session: AsyncSession) -> list[StructuredSource]:

@@ -47,6 +47,23 @@ ACTION_CALLS = Counter(
     "Ontology Action executions",
     ["action_type", "outcome"],
 )
+ONTOLOGY_QUERY = Counter(
+    "ekb_ontology_query_total",
+    "Ontology metric query plan executions",
+    ["backend", "outcome"],
+)
+ONTOLOGY_QUERY_LATENCY = Histogram(
+    "ekb_ontology_query_duration_seconds",
+    "Ontology metric query execution latency",
+    ["backend"],
+    buckets=_LATENCY_BUCKETS,
+)
+ONTOLOGY_QUERY_ROWS = Histogram(
+    "ekb_ontology_query_scanned_rows",
+    "Rows scanned by ontology metric query",
+    ["backend"],
+    buckets=(1, 10, 50, 100, 500, 1_000, 5_000, 20_000),
+)
 TASKS = Counter(
     "ekb_worker_messages_total", "Worker messages processed", ["queue", "actor", "outcome"]
 )

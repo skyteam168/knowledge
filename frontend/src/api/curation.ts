@@ -91,9 +91,19 @@ export const listReviewTasks = (params: ReviewTaskQuery) =>
 
 // ---- notifications ------------------------------------------------------------------
 
-export const listNotifications = (params: PageParams & { unread_only?: boolean }) =>
-  get<Page<Notification>>('/notifications', { params })
+export const listNotifications = (
+  params: PageParams & {
+    unread_only?: boolean
+    kind?: string
+    resource_type?: string
+  },
+) => get<Page<Notification>>('/notifications', { params })
 export const getUnreadCount = () =>
-  get<{ unread: number }>('/notifications/unread-count', { silent: true })
+  get<{ unread: number; by_kind?: Record<string, number> }>(
+    '/notifications/unread-count',
+    { silent: true },
+  )
 export const markNotificationsRead = (ids: string[] | null) =>
-  post<{ unread: number }>('/notifications/read', { ids })
+  post<{ unread: number; by_kind?: Record<string, number> }>('/notifications/read', {
+    ids,
+  })

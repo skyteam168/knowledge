@@ -42,8 +42,18 @@ const ruleForm = reactive({
 
 const actionDialog = ref(false)
 const actionSaving = ref(false)
+const BUILTIN_ACTION_NAMES = [
+  'device.set_status',
+  'device.record_note',
+  'production.query_risk',
+  'material.transfer',
+  'work_order.start',
+  'spare_part.request',
+  'disposition.writeback',
+] as const
+
 const actionForm = reactive({
-  name: '',
+  name: 'device.set_status' as string,
   risk: 'low',
   systems: '',
   schema_json: '{}',
@@ -121,7 +131,7 @@ async function toggleRule(row: OntologyRule): Promise<void> {
 }
 
 function openAction(): void {
-  actionForm.name = ''
+  actionForm.name = BUILTIN_ACTION_NAMES[0]
   actionForm.risk = 'low'
   actionForm.systems = ''
   actionForm.schema_json = '{}'
@@ -376,7 +386,10 @@ onMounted(load)
   <el-dialog v-model="actionDialog" :title="t('governance.addAction')" width="520px" destroy-on-close>
     <el-form label-width="110px">
       <el-form-item :label="t('governance.name')">
-        <el-input v-model="actionForm.name" maxlength="128" placeholder="device.set_status" />
+        <el-select v-model="actionForm.name" style="width: 100%" filterable>
+          <el-option v-for="n in BUILTIN_ACTION_NAMES" :key="n" :label="n" :value="n" />
+        </el-select>
+        <div class="hint">{{ t('governance.handlerHint') }}</div>
       </el-form-item>
       <el-form-item :label="t('governance.risk')">
         <el-select v-model="actionForm.risk" style="width: 100%">

@@ -36,3 +36,13 @@ export const listIdentityConflicts = (params?: { page?: number; size?: number })
 
 export const resolveMatch = (body: ResolveMatchIn) =>
   post<ResolveMatchOut>(`${BASE}/resolve-match`, body)
+
+export const resolveConflict = (
+  canonicalId: string,
+  body: { action: 'clear' | 'merge_into'; survivor_id?: string },
+) =>
+  post<{
+    canonical: CanonicalEntity
+    survivor: CanonicalEntity | null
+    moved_identifiers: number
+  }>(`${BASE}/canonical/${canonicalId}/resolve-conflict`, body)

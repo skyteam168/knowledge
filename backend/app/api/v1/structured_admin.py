@@ -35,6 +35,7 @@ from app.schemas.structured import (
     StructuredObjectAclUpdate,
     StructuredRecordCreate,
     StructuredRecordOut,
+    StructuredRecordUpdate,
     StructuredResolveOut,
     StructuredSourceCreate,
     StructuredSourceOut,
@@ -196,6 +197,13 @@ async def create_record(
     data: StructuredRecordCreate, service: ServiceDep
 ) -> StructuredRecordOut:
     return await service.create_record(data)
+
+
+@router.patch("/records/{record_id}", response_model=StructuredRecordOut)
+async def update_record(
+    record_id: str, data: StructuredRecordUpdate, service: ServiceDep
+) -> StructuredRecordOut:
+    return await service.update_record(record_id, data)
 
 
 @router.get("/records/children", response_model=list[StructuredRecordOut])

@@ -339,6 +339,37 @@ class OpenApiService(BaseService):
     async def describe_ontology(self, *, scope: str = "summary", version: str = "published"):
         return await self._ontology_tools().describe_ontology(scope=scope, version=version)
 
+    async def list_metrics(self):
+        return await self._ontology_tools().list_metrics()
+
+    async def search_metrics(self, *, query: str):
+        return await self._ontology_tools().search_metrics(query=query)
+
+    async def describe_metric(self, *, metric_id: str | None = None, code: str | None = None):
+        return await self._ontology_tools().describe_metric(
+            metric_id=metric_id, code=code
+        )
+
+    async def plan_query(self, data):
+        return await self._ontology_tools().plan_query(data)
+
+    async def execute_plan(self, data):
+        return await self._ontology_tools().execute_plan(data)
+
+    async def preview_plan_sql(self, data):
+        return await self._ontology_tools().preview_plan_sql(data)
+
+    async def list_mappings(self, *, metric_code: str | None = None, object_type: str | None = None):
+        return await self._ontology_tools().list_mappings(
+            metric_code=metric_code, object_type=object_type
+        )
+
+    async def list_sources(self):
+        return await self._ontology_tools().list_sources()
+
+    async def check_schema_drift(self, data):
+        return await self._ontology_tools().check_schema_drift(data)
+
     async def get_object(self, data):
         return await self._ontology_tools().get_object(data)
 

@@ -1,4 +1,4 @@
-import { del, get, post, put } from './http'
+import { del, get, patch, post, put } from './http'
 import type {
   AclEntry,
   EquipDevice,
@@ -28,6 +28,7 @@ import type {
   StructuredObjectAcl,
   StructuredRecord,
   StructuredRecordCreate,
+  StructuredRecordUpdate,
   StructuredResolve,
   StructuredSource,
   StructuredSourceCreate,
@@ -97,6 +98,9 @@ export const listStructuredRecords = (
 
 export const createStructuredRecord = (body: StructuredRecordCreate) =>
   post<StructuredRecord>(`${BASE}/records`, body)
+
+export const updateStructuredRecord = (recordId: string, body: StructuredRecordUpdate) =>
+  patch<StructuredRecord>(`${BASE}/records/${recordId}`, body)
 
 export const listStructuredRecordChildren = (params: {
   parent_object_type: string

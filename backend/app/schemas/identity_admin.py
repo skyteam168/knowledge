@@ -66,3 +66,28 @@ class ResolveMatchOut(BaseModel):
     status: str
     canonical_ids: list[str] = Field(default_factory=list)
     canonical: CanonicalOut | None = None
+
+
+class ResolveConflictIn(BaseModel):
+    """Resolve a conflict-status canonical.
+
+    - clear: mark this entity active again (false-positive conflict)
+    - merge_into: move identifiers onto survivor_id and mark this entity merged
+    """
+
+    action: str = Field(description="clear | merge_into")
+    survivor_id: str | None = Field(default=None, max_length=32)
+
+    @field_validator("action")
+    @classmethod
+    def _action(cls, value: str) -> str:
+        v = value.strip().lower()
+        if v not in {"clear", "merge_into"}:
+            raise ValueError("action must be clear or merge_into")
+        return v
+
+
+class ResolveConflictOut(BaseModel):
+    canonical: CanonicalOut
+    survivor: CanonicalOut | None = None
+    moved_identifiers: int = 0

@@ -175,6 +175,9 @@ def test_mcp_ontology_tools_registered() -> None:
 
     for name in (
         "describe_ontology",
+        "list_metrics",
+        "search_metrics",
+        "describe_metric",
         "get_object",
         "query_objects",
         "aggregate_objects",
@@ -186,3 +189,4 @@ def test_mcp_ontology_tools_registered() -> None:
         assert name in TOOLS
         assert name in TOOL_SCOPES
     assert TOOL_SCOPES["invoke_action"].value == "action"
+    assert TOOL_SCOPES["describe_metric"].value == "entity"

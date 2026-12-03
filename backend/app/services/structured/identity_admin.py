@@ -5,7 +5,7 @@ from __future__ import annotations
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.exceptions import NotFoundError
+from app.core.exceptions import NotFoundError, ValidationAppError
 from app.models.entity_identity import CanonicalEntity, CanonicalEntityStatus, EntityIdentifier
 from app.schemas.common import Page
 from app.schemas.identity_admin import (
@@ -13,6 +13,8 @@ from app.schemas.identity_admin import (
     CanonicalOut,
     IdentifierCreate,
     IdentifierOut,
+    ResolveConflictIn,
+    ResolveConflictOut,
     ResolveMatchIn,
     ResolveMatchOut,
 )
@@ -156,6 +158,66 @@ class IdentityAdminService(BaseService):
             status=result.status,
             canonical_ids=result.canonical_ids,
             canonical=canonical,
+        )
+
+    async def resolve_conflict(
+        self, canonical_id: str, data: ResolveConflictIn
+    ) -> ResolveConflictOut:
+        row = await self._get(canonical_id)
+        if row.status != CanonicalEntityStatus.CONFLICT.value:
+            raise ValidationAppError(
+                "Canonical is not in conflict status",
+                detail={"status": row.status, "code": "not_conflict"},
+            )
+        before = await self._canonical_out(row, include_ids=True)
+        moved = 0
+        survivor_out: CanonicalOut | None = None
+
+        if data.action == "clear":
+            row.status = CanonicalEntityStatus.ACTIVE.value
+            await self.session.flush()
+            out = await self._canonical_out(row, include_ids=True)
+            await self.audit.record(
+                self.audit_ctx,
+                "canonical_entity.resolve_conflict_clear",
+                RESOURCE,
+                row.id,
+                before.model_dump(mode="json"),
+                out.model_dump(mode="json"),
+            )
+            return ResolveConflictOut(canonical=out, survivor=None, moved_identifiers=0)
+
+        survivor_id = (data.survivor_id or "").strip()
+        if not survivor_id or survivor_id == row.id:
+            raise ValidationAppError(
+                "merge_into requires a different survivor_id",
+                detail={"code": "survivor_required"},
+            )
+        survivor = await self._get(survivor_id)
+        id_rows = await self.identity.list_identifiers(self.org_id, row.id)
+        for ident in id_rows:
+            ident.canonical_id = survivor.id
+            moved += 1
+        row.status = CanonicalEntityStatus.MERGED.value
+        if survivor.status == CanonicalEntityStatus.CONFLICT.value:
+            survivor.status = CanonicalEntityStatus.ACTIVE.value
+        await self.session.flush()
+        out = await self._canonical_out(row, include_ids=True)
+        survivor_out = await self._canonical_out(survivor, include_ids=True)
+        await self.audit.record(
+            self.audit_ctx,
+            "canonical_entity.resolve_conflict_merge",
+            RESOURCE,
+            row.id,
+            before.model_dump(mode="json"),
+            {
+                "merged": out.model_dump(mode="json"),
+                "survivor": survivor_out.model_dump(mode="json"),
+                "moved_identifiers": moved,
+            },
+        )
+        return ResolveConflictOut(
+            canonical=out, survivor=survivor_out, moved_identifiers=moved
         )
 
     async def _get(self, canonical_id: str) -> CanonicalEntity:

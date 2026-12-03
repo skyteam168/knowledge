@@ -69,6 +69,11 @@ export default {
       deleteConfirm: '确定删除知识库「{name}」吗？',
       nameRequired: '请输入知识库名称',
       savedSuccess: '保存成功',
+      templateLabel: '策略模板',
+      templateCustom: '自定义',
+      templateControlled: '受控',
+      templateHint:
+        '受控会设为仅授权成员，并开启水印、禁止复制，下载原文件限制为编辑及以上权限。',
     },
     doc: {
       upload: '上传文档',
@@ -322,6 +327,11 @@ export default {
       deleteConfirm: 'Delete knowledge base "{name}"?',
       nameRequired: 'Enter a knowledge base name',
       savedSuccess: 'Saved',
+      templateLabel: 'Policy template',
+      templateCustom: 'Custom',
+      templateControlled: 'Controlled',
+      templateHint:
+        'Controlled limits access to granted members, turns on watermark and copy protection, and allows original-file download from edit permission upward.',
     },
     doc: {
       upload: 'Upload documents',
@@ -578,6 +588,11 @@ export default {
       deleteConfirm: 'Xóa cơ sở tri thức "{name}"?',
       nameRequired: 'Nhập tên cơ sở tri thức',
       savedSuccess: 'Đã lưu',
+      templateLabel: 'Mẫu chính sách',
+      templateCustom: 'Tùy chỉnh',
+      templateControlled: 'Kiểm soát',
+      templateHint:
+        'Kiểm soát giới hạn thành viên được cấp, bật watermark và cấm sao chép, tải tệp gốc từ quyền chỉnh sửa trở lên.',
     },
     doc: {
       upload: 'Tải tài liệu lên',

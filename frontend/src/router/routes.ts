@@ -201,6 +201,16 @@ const ontologyMgmtChildren: (RouteRecordRaw & MenuRoute)[] = [
       permission: 'admin:retrieval',
     },
   },
+  {
+    path: '/admin/ontology-eng',
+    name: 'admin-ontology-eng',
+    component: () => import('@/views/admin/OntologyEngView.vue'),
+    meta: {
+      title: 'route.adminOntologyEng',
+      icon: 'Coin',
+      permission: 'admin:retrieval',
+    },
+  },
 ]
 
 export const CURATION_PERMISSIONS = ['gap:review', 'ko:edit', 'review:approve'] as const

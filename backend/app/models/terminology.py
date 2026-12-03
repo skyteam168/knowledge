@@ -25,6 +25,8 @@ class TerminologyEntityType(StrEnum):
     # Industrial tagging (aligned with StructuredObjectType / KoType for pilot)
     COMPONENT = "component"
     FAILURE_MODE = "failure_mode"
+    MATERIAL = "material"
+    PRODUCT = "product"
 
 
 class TerminologyStatus(StrEnum):
@@ -53,6 +55,9 @@ class TerminologyEntity(IdMixin, TenantMixin, TimestampMixin, Base):
         String(32), default=TerminologyEntityType.OTHER.value, nullable=False
     )
     description: Mapped[str | None] = mapped_column(Text)
+    english_name: Mapped[str | None] = mapped_column(String(256))
+    business_abbr: Mapped[str | None] = mapped_column(String(64))
+    source: Mapped[str | None] = mapped_column(String(256))
     status: Mapped[str] = mapped_column(
         String(16), default=TerminologyStatus.ACTIVE.value, nullable=False
     )

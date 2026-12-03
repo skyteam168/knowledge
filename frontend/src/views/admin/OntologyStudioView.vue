@@ -1,21 +1,28 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus'
 import {
   addSemanticAttribute,
   addSemanticEvidence,
+  addSemanticMetric,
   updateSemanticAttribute,
   addSemanticEntity,
   addSemanticMapping,
   batchSetSemanticStatus,
+  acceptSemanticRemapBatch,
+  checkSchemaDrift,
   createSemanticVersion,
+  executeMetricPlan,
+  previewMetricPlanSql,
   deleteSemanticEvidence,
   getSemanticVersion,
   importOntologySchema,
   listSemanticVersions,
   publishSemanticVersion,
   rollbackSemanticVersion,
+  setSemanticMetricStatus,
   suggestSemanticLabels,
 } from '@/api/ontology'
 import {
@@ -39,15 +46,22 @@ import type {
   SemanticEvidence,
   SemanticItemStatus,
   SemanticMapping,
+  SemanticMetric,
   SemanticVersion,
   SemanticVersionDetail,
+  SchemaDriftRemapSuggestion,
   StructuredSource,
 } from '@/api/types'
+import { HttpError, toHttpError } from '@/api/http'
 import EmptyState from '@/components/EmptyState.vue'
+import { DRIFT_KIND, useNotificationStore } from '@/stores/notifications'
+import { formatApiError } from '@/utils/apiError'
 import { formatDateTime } from '@/utils/format'
 import { layoutOntologyCanvas } from './ontologyCanvasLayout'
 
 const { t } = useI18n()
+const router = useRouter()
+const notifications = useNotificationStore()
 
 const versions = ref<SemanticVersion[]>([])
 const activeVersionId = ref('')
@@ -85,8 +99,9 @@ const mappingsByAttr = computed(() => {
 
 function statusTagType(status: string): 'info' | 'success' | 'danger' | 'warning' {
   if (status === 'approved' || status === 'published') return 'success'
-  if (status === 'rejected') return 'danger'
+  if (status === 'rejected' || status === 'invalid') return 'danger'
   if (status === 'archived') return 'info'
+  if (status === 'stale') return 'warning'
   return 'warning'
 }
 
@@ -95,6 +110,8 @@ function itemStatusLabel(status: string): string {
   if (status === 'rejected') return t('ontology.statusRejected')
   if (status === 'published') return t('ontology.published')
   if (status === 'archived') return t('ontology.archived')
+  if (status === 'stale') return t('ontology.statusStale')
+  if (status === 'invalid') return t('ontology.statusInvalid')
   return t('ontology.statusDraft')
 }
 
@@ -108,7 +125,360 @@ function versionStatusLabel(v: SemanticVersion): string {
 function representedBy(attrId: string): string {
   const maps = mappingsByAttr.value.get(attrId) ?? []
   if (!maps.length) return '—'
-  return maps.map((m) => `${m.table_name}.${m.column_name}`).join(', ')
+  return maps
+    .map((m) => {
+      const base = `${m.table_name}.${m.column_name}`
+      if (m.status === 'approved' || m.status === 'draft') return base
+      return `${base} [${itemStatusLabel(m.status)}]`
+    })
+    .join(', ')
+}
+
+/** Prefer mapping health over attribute approve tag when drifted. */
+function attrEffectiveStatus(attr: SemanticAttribute): string {
+  const maps = mappingsByAttr.value.get(attr.id) ?? []
+  if (maps.some((m) => m.status === 'invalid')) return 'invalid'
+  if (maps.some((m) => m.status === 'stale')) return 'stale'
+  return attr.status
+}
+
+const invalidMappings = computed(() =>
+  (detail.value?.mappings ?? []).filter((m) => m.status === 'invalid'),
+)
+
+function isMappingInvalidError(err: HttpError): boolean {
+  const detail = err.detail
+  if (detail && typeof detail === 'object') {
+    const code = (detail as { code?: string }).code
+    // Only true mapping invalidation — filter resolve failures get a filter hint, not remap CTA.
+    if (code === 'mapping_invalid') return true
+  }
+  return /\bmapping_invalid\b/i.test(err.message || '')
+}
+
+function isFederatedFilterError(err: HttpError): boolean {
+  const detail = err.detail
+  if (detail && typeof detail === 'object') {
+    const code = (detail as { code?: string }).code
+    if (code === 'federated_filter_unresolved') return true
+  }
+  return /federated_filter_unresolved/i.test(err.message || '')
+}
+
+function formatPlanError(e: unknown): string {
+  const err = e instanceof HttpError ? e : toHttpError(e)
+  return formatApiError(err).message
+}
+
+function formatInvalidMappingsDetail(): string {
+  const invalids = invalidMappings.value
+  const stales = (detail.value?.mappings ?? []).filter((m) => m.status === 'stale')
+  const lines: string[] = []
+  if (invalids.length) {
+    lines.push(t('ontology.invalidMappingsList', { n: invalids.length }))
+    for (const m of invalids.slice(0, 12)) {
+      const reason = m.drift_reason ? ` — ${m.drift_reason}` : ''
+      lines.push(`• ${m.table_name}.${m.column_name}${reason}`)
+    }
+    if (invalids.length > 12) lines.push(`… +${invalids.length - 12}`)
+  }
+  if (stales.length) {
+    lines.push('')
+    lines.push(t('ontology.staleMappingsHint', { n: stales.length }))
+    for (const m of stales.slice(0, 6)) {
+      const reason = m.drift_reason ? ` — ${m.drift_reason}` : ''
+      lines.push(`• ${m.table_name}.${m.column_name}${reason}`)
+    }
+  }
+  lines.push('')
+  lines.push(t('ontology.mappingInvalidCta'))
+  return lines.join('\n')
+}
+
+async function offerMappingInvalidFix(): Promise<void> {
+  try {
+    await ElMessageBox.confirm(
+      formatInvalidMappingsDetail(),
+      t('ontology.fixInvalidMappings'),
+      {
+        confirmButtonText: t('ontology.checkDrift'),
+        cancelButtonText: t('common.cancel'),
+        type: 'warning',
+        customClass: 'ontology-fix-invalid-box',
+      },
+    )
+    await runCheckDrift()
+  } catch {
+    // dismissed
+  }
+}
+
+const driftBusy = ref(false)
+
+async function runCheckDrift(): Promise<void> {
+  const maps = (detail.value?.mappings ?? []).filter((m) => m.source_id)
+  if (!maps.length) {
+    ElMessage.warning(t('ontology.driftNeedSource'))
+    return
+  }
+  const sourceId = String(maps[0].source_id)
+  driftBusy.value = true
+  try {
+    let out
+    try {
+      // Live connector probe only — do not fake schema from mapping columns
+      // (that would hide missing columns and falsely heal invalids).
+      out = await checkSchemaDrift({ source_id: sourceId }, { silent: true })
+    } catch (e) {
+      ElMessage.warning(t('ontology.driftProbeFailed'))
+      if (import.meta.env.DEV) console.warn('[schema-drift]', formatPlanError(e))
+      return
+    }
+    const s = out.summary
+    const suggestions = out.remap_suggestions ?? []
+    const healed = s.healed_mappings ?? out.healed_mappings?.length ?? 0
+    let msg = `${out.status}\nsource=${out.schema_source ?? 'n/a'}\nmissing=${s.missing_columns} type_changed=${s.type_changed} new=${s.new_columns} affected=${s.affected_mappings} healed=${healed}`
+    if (healed > 0) {
+      msg += `\n\n${t('ontology.healedMappings', { n: healed })}`
+    }
+    if (suggestions.length) {
+      msg += `\n\n${t('ontology.remapSuggestions')}:`
+      for (const sug of suggestions) {
+        const top = sug.candidates[0]
+        msg += `\n• ${sug.attribute_name || sug.old_column}: ${sug.old_column} → ${top?.column_name ?? '?'} (${top?.score ?? 0})`
+      }
+    }
+    await loadDetail()
+    const stillInvalid = (detail.value?.mappings ?? []).filter((m) => m.status === 'invalid')
+    if (stillInvalid.length && !suggestions.length) {
+      msg += `\n\n${t('ontology.stillInvalidHint', { n: stillInvalid.length })}`
+    }
+    if (suggestions.length && suggestions[0]?.candidates[0]) {
+      try {
+        await ElMessageBox.confirm(msg, t('ontology.schemaDrift'), {
+          confirmButtonText: t('ontology.applyRemapBatch'),
+          cancelButtonText: t('common.ok'),
+          distinguishCancelAndClose: true,
+        })
+        await applyRemapBatch(suggestions)
+      } catch {
+        // cancel/close = dismiss only
+      }
+    } else {
+      await ElMessageBox.alert(msg, t('ontology.schemaDrift'), {
+        confirmButtonText: t('common.ok'),
+      })
+    }
+    await loadDetail()
+    await notifications.refresh()
+  } finally {
+    driftBusy.value = false
+  }
+}
+
+async function fixInvalidMappings(): Promise<void> {
+  if (!invalidMappings.value.length) return
+  await offerMappingInvalidFix()
+}
+
+async function applyRemapBatch(suggestions: SchemaDriftRemapSuggestion[]): Promise<void> {
+  const items = suggestions
+    .filter((s) => s.candidates.length > 0)
+    .map((s) => ({
+      mapping_id: s.mapping_id,
+      column_name: s.candidates[0].column_name,
+      column_data_type: s.candidates[0].data_type ?? null,
+    }))
+  if (!items.length) return
+
+  let publish = false
+  try {
+    await ElMessageBox.confirm(
+      t('ontology.remapPublishConfirm'),
+      t('ontology.remapCloseLoop'),
+      {
+        confirmButtonText: t('ontology.remapApprovePublish'),
+        cancelButtonText: t('ontology.remapApproveOnly'),
+        distinguishCancelAndClose: true,
+      },
+    )
+    publish = true
+  } catch (action) {
+    if (action === 'close') return
+    publish = false
+  }
+
+  const out = await acceptSemanticRemapBatch({
+    items,
+    approve_mappings: true,
+    publish,
+  })
+  if (out.published) {
+    ElMessage.success(
+      t('ontology.remapPublished', {
+        n: out.applied.length,
+        draft: (out.published_version_id || out.draft_version_id).slice(0, 8),
+      }),
+    )
+  } else {
+    ElMessage.success(
+      t('ontology.remapBatchApplied', {
+        n: out.applied.length,
+        draft: out.draft_version_id.slice(0, 8),
+        skipped: out.skipped.length,
+      }),
+    )
+  }
+  await loadVersions()
+  activeVersionId.value = out.published_version_id || out.draft_version_id
+  await loadDetail()
+}
+
+const sqlPreviewVisible = ref(false)
+const sqlPreviewBusy = ref(false)
+const sqlPreviewText = ref('')
+
+const tryRunVisible = ref(false)
+const tryRunBusy = ref(false)
+const tryRunMetric = ref<SemanticMetric | null>(null)
+const tryRunMode = ref<'auto' | 'mirror' | 'federated'>('auto')
+const tryRunFilters = ref('')
+const tryRunResult = ref('')
+
+/** Defaults for known factory scope filters used in demos / screw-factory E2E. */
+function defaultFilterValue(key: string): string {
+  if (key === 'factory_external_id') return 'FAC-01'
+  if (key === 'factory_code') return 'FAC-SF-01'
+  return 'DEMO'
+}
+
+async function previewMetricSql(row: SemanticMetric): Promise<void> {
+  sqlPreviewBusy.value = true
+  sqlPreviewText.value = ''
+  sqlPreviewVisible.value = true
+  try {
+    const filters: Record<string, string> = {}
+    for (const f of row.required_filters ?? []) {
+      if (f) filters[f] = defaultFilterValue(f)
+    }
+    const out = await previewMetricPlanSql(
+      {
+        code: row.code,
+        filters,
+        execution_mode: 'federated',
+      },
+      { silent: true },
+    )
+    if (!out.eligible) {
+      sqlPreviewText.value = `${t('ontology.sqlPreviewIneligible')}: ${out.reason ?? 'n/a'}\npreferred=${out.preferred_backend ?? ''}`
+      return
+    }
+    const blocks = out.statements.map(
+      (s, i) =>
+        `-- [${i + 1}] ${s.kind} role=${s.role ?? '-'} table=${s.table_name ?? '-'}\n${s.sql}\n-- params: ${JSON.stringify(s.params)}`,
+    )
+    sqlPreviewText.value = `dialect=${out.dialect ?? ''} backend=${out.preferred_backend ?? ''}\n\n${blocks.join('\n\n')}`
+  } catch (e) {
+    const err = e instanceof HttpError ? e : toHttpError(e)
+    sqlPreviewText.value = formatPlanError(err)
+    sqlPreviewBusy.value = false
+    if (isFederatedFilterError(err)) {
+      ElMessage.warning(t('ontology.filterUnresolvedHint'))
+      return
+    }
+    if (isMappingInvalidError(err)) {
+      sqlPreviewVisible.value = false
+      await offerMappingInvalidFix()
+      return
+    }
+  } finally {
+    sqlPreviewBusy.value = false
+  }
+}
+
+function openTryRun(row: SemanticMetric): void {
+  tryRunMetric.value = row
+  // Prefer federated when metric is SQL-mapped (Studio try-run against live source).
+  tryRunMode.value = 'federated'
+  const parts: string[] = []
+  for (const f of row.required_filters ?? []) {
+    if (f) parts.push(`${f}=${defaultFilterValue(f)}`)
+  }
+  tryRunFilters.value = parts.join(',')
+  tryRunResult.value = ''
+  tryRunVisible.value = true
+}
+
+function parseTryRunFilters(raw: string): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const part of raw.split(/[,;\n]/)) {
+    const t = part.trim()
+    if (!t || !t.includes('=')) continue
+    const i = t.indexOf('=')
+    const k = t.slice(0, i).trim()
+    const v = t.slice(i + 1).trim()
+    if (k) out[k] = v
+  }
+  return out
+}
+
+async function submitTryRun(): Promise<void> {
+  const row = tryRunMetric.value
+  if (!row) return
+  tryRunBusy.value = true
+  tryRunResult.value = ''
+  try {
+    const out = await executeMetricPlan(
+      {
+        code: row.code,
+        filters: parseTryRunFilters(tryRunFilters.value),
+        execution_mode: tryRunMode.value,
+      },
+      { silent: true },
+    )
+    const warnItems = out.plan?.warnings ?? []
+    const warns = warnItems
+      .map((w) => `- ${String(w.code ?? 'warn')}: ${String(w.reason ?? JSON.stringify(w))}`)
+      .join('\n')
+    const emptyNote =
+      out.value == null
+        ? `\nnote=${t('ontology.tryRunEmptyResult', { rows: out.scanned_rows ?? 0 })}`
+        : ''
+    const staleNote = warnItems.some((w) => String(w.code ?? '') === 'mapping_stale')
+      ? `\n${t('ontology.tryRunStaleNote')}`
+      : ''
+    tryRunResult.value = [
+      `metric=${out.metric_code}`,
+      `value=${out.value ?? 'null'}${out.unit ? ' ' + out.unit : ''}`,
+      `backend=${out.execution_backend}`,
+      `scanned_rows=${out.scanned_rows}`,
+      `elapsed_ms=${out.elapsed_ms}`,
+      `truncated=${out.truncated}`,
+      emptyNote,
+      staleNote,
+      warns ? `\nwarnings:\n${warns}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n')
+  } catch (e) {
+    const err = e instanceof HttpError ? e : toHttpError(e)
+    tryRunResult.value = formatPlanError(err)
+    if (isFederatedFilterError(err)) {
+      ElMessage.warning(t('ontology.filterUnresolvedHint'))
+      return
+    }
+    if (isMappingInvalidError(err)) {
+      tryRunBusy.value = false
+      // Keep dialog open with error text; only offer remap when mappings are actually invalid.
+      if (invalidMappings.value.length > 0) {
+        tryRunVisible.value = false
+        await offerMappingInvalidFix()
+      }
+      return
+    }
+  } finally {
+    tryRunBusy.value = false
+  }
 }
 
 async function loadVersions(): Promise<void> {
@@ -162,6 +532,7 @@ watch(activeVersionId, () => {
 onMounted(async () => {
   await loadVersions()
   await loadDetail()
+  void notifications.refresh()
 })
 
 /* ---- create version ---- */
@@ -589,7 +960,10 @@ async function approveAllDraft(): Promise<void> {
   const mappingIds = (detail.value.mappings ?? [])
     .filter((m) => m.status === 'draft')
     .map((m) => m.id)
-  if (!entityIds.length && !attrIds.length && !mappingIds.length) {
+  const metricIds = (detail.value.metrics ?? [])
+    .filter((m) => m.status === 'draft')
+    .map((m) => m.id)
+  if (!entityIds.length && !attrIds.length && !mappingIds.length && !metricIds.length) {
     ElMessage.warning(t('ontology.approveAllEmpty'))
     return
   }
@@ -599,6 +973,7 @@ async function approveAllDraft(): Promise<void> {
       entity_ids: entityIds,
       attribute_ids: attrIds,
       mapping_ids: mappingIds,
+      metric_ids: metricIds,
       status: 'approved',
     })
     ElMessage.success(
@@ -612,6 +987,167 @@ async function approveAllDraft(): Promise<void> {
   } finally {
     actionBusy.value = false
   }
+}
+
+const metricDialog = ref(false)
+const metricSaving = ref(false)
+const metricForm = reactive({
+  code: '',
+  name: '',
+  description: '',
+  formula: 'SUM(actual_quantity) / SUM(planned_quantity)',
+  aggregation: 'ratio',
+  expression: '',
+  unit: '%',
+  precision: 2,
+  aliases: '',
+  language: 'zh',
+  owners: '',
+  numerator_attr_id: '',
+  denominator_attr_id: '',
+  time_attr_id: '',
+  default_time_grain: 'day',
+  supported_time_grains: ['day', 'week', 'month', 'quarter', 'year'] as string[],
+  required_filters: '',
+  allowed_filters: '',
+  group_entity_ids: [] as string[],
+})
+
+function openAddMetric(): void {
+  metricForm.code = 'production_achievement_rate'
+  metricForm.name = '生产达成率'
+  metricForm.description = '实际产量 / 计划数量'
+  metricForm.formula = 'SUM(actual_quantity) / SUM(planned_quantity)'
+  metricForm.aggregation = 'ratio'
+  metricForm.expression = ''
+  metricForm.unit = '%'
+  metricForm.precision = 2
+  metricForm.aliases = '达成率,ProductionAchievementRate'
+  metricForm.language = 'zh'
+  metricForm.owners = ''
+  metricForm.numerator_attr_id = ''
+  metricForm.denominator_attr_id = ''
+  metricForm.time_attr_id = ''
+  metricForm.default_time_grain = 'day'
+  metricForm.supported_time_grains = ['day', 'week', 'month', 'quarter', 'year']
+  metricForm.required_filters = 'factory_external_id'
+  metricForm.allowed_filters = 'factory_external_id,line_external_id,product_sku'
+  metricForm.group_entity_ids = (detail.value?.entities ?? [])
+    .filter((e) =>
+      ['Factory', 'Workshop', 'ProductionLine', 'Product'].includes(e.local_name),
+    )
+    .map((e) => e.id)
+  metricDialog.value = true
+}
+
+async function submitMetric(): Promise<void> {
+  if (!detail.value || !isDraft.value) return
+  if (!metricForm.code.trim()) {
+    ElMessage.warning(t('ontology.metricCodeRequired'))
+    return
+  }
+  if (!metricForm.name.trim()) {
+    ElMessage.warning(t('ontology.metricNameRequired'))
+    return
+  }
+  if (!metricForm.formula.trim()) {
+    ElMessage.warning(t('ontology.metricFormulaRequired'))
+    return
+  }
+  const deps: Array<{ dep_kind: string; ref_id: string; role: string; alias?: string }> = []
+  if (metricForm.numerator_attr_id) {
+    deps.push({
+      dep_kind: 'attribute',
+      ref_id: metricForm.numerator_attr_id,
+      role: 'numerator',
+      alias: 'actual_quantity',
+    })
+  }
+  if (metricForm.denominator_attr_id) {
+    deps.push({
+      dep_kind: 'attribute',
+      ref_id: metricForm.denominator_attr_id,
+      role: 'denominator',
+      alias: 'planned_quantity',
+    })
+  }
+  if (metricForm.time_attr_id) {
+    deps.push({
+      dep_kind: 'attribute',
+      ref_id: metricForm.time_attr_id,
+      role: 'time',
+      alias: 'production_date',
+    })
+  }
+  const groupIds = new Set(metricForm.group_entity_ids)
+  for (const ent of detail.value.entities) {
+    if (groupIds.has(ent.id)) {
+      deps.push({
+        dep_kind: 'entity',
+        ref_id: ent.id,
+        role: 'group',
+        alias: ent.local_name,
+      })
+    }
+  }
+  const splitCsv = (raw: string) =>
+    raw
+      .split(/[,，]/)
+      .map((s) => s.trim())
+      .filter(Boolean)
+  metricSaving.value = true
+  try {
+    await addSemanticMetric(detail.value.id, {
+      code: metricForm.code.trim(),
+      name: metricForm.name.trim(),
+      description: metricForm.description.trim() || null,
+      aliases: splitCsv(metricForm.aliases),
+      language: metricForm.language.trim() || 'zh',
+      owners: splitCsv(metricForm.owners),
+      aggregation: metricForm.aggregation,
+      formula: metricForm.formula.trim(),
+      expression: metricForm.expression.trim() || null,
+      unit: metricForm.unit.trim() || null,
+      precision: Number.isFinite(metricForm.precision) ? metricForm.precision : null,
+      numerator: metricForm.numerator_attr_id
+        ? {
+            attribute_id: metricForm.numerator_attr_id,
+            aggregation: 'sum',
+            alias: 'actual_quantity',
+          }
+        : null,
+      denominator: metricForm.denominator_attr_id
+        ? {
+            attribute_id: metricForm.denominator_attr_id,
+            aggregation: 'sum',
+            alias: 'planned_quantity',
+          }
+        : null,
+      time_dimension_attribute_id: metricForm.time_attr_id || null,
+      default_time_grain: metricForm.default_time_grain || 'day',
+      supported_time_grains: metricForm.supported_time_grains.length
+        ? [...metricForm.supported_time_grains]
+        : ['day'],
+      required_filters: splitCsv(metricForm.required_filters),
+      allowed_filters: splitCsv(metricForm.allowed_filters),
+      dependencies: deps,
+    })
+    ElMessage.success(t('ontology.metricSaved'))
+    metricDialog.value = false
+    await loadDetail()
+  } finally {
+    metricSaving.value = false
+  }
+}
+
+async function approveMetric(row: SemanticMetric): Promise<void> {
+  await setSemanticMetricStatus(row.id, 'approved')
+  await loadDetail()
+}
+
+async function archiveMetric(row: SemanticMetric): Promise<void> {
+  await setSemanticMetricStatus(row.id, 'archived')
+  await loadDetail()
 }
 
 /* ---- connect MySQL → import schema ---- */
@@ -1094,6 +1630,36 @@ function selectCanvasNode(id: string): void {
           >
             {{ t('ontology.rollback') }}
           </el-button>
+          <el-button :loading="driftBusy" @click="runCheckDrift">
+            {{ t('ontology.checkDrift') }}
+          </el-button>
+          <el-button
+            v-if="invalidMappings.length"
+            type="danger"
+            plain
+            :loading="driftBusy"
+            @click="fixInvalidMappings"
+          >
+            {{ t('ontology.fixInvalidMappings') }} ({{ invalidMappings.length }})
+          </el-button>
+          <el-badge
+            :value="notifications.driftUnread"
+            :hidden="!notifications.driftUnread"
+            class="drift-alert-badge"
+          >
+            <el-button
+              type="danger"
+              plain
+              @click="
+                router.push({
+                  path: '/notifications',
+                  query: { kind: DRIFT_KIND },
+                })
+              "
+            >
+              {{ t('ontology.driftAlerts') }}
+            </el-button>
+          </el-badge>
         </div>
       </div>
     </template>
@@ -1145,6 +1711,9 @@ function selectCanvasNode(id: string): void {
             </el-radio-group>
             <el-button size="small" :disabled="!isDraft" @click="openAddEntity">
               {{ t('ontology.addEntity') }}
+            </el-button>
+            <el-button size="small" :disabled="!isDraft" @click="openAddMetric">
+              {{ t('ontology.addMetric') }}
             </el-button>
             <el-button
               size="small"
@@ -1335,8 +1904,12 @@ function selectCanvasNode(id: string): void {
                 </el-table-column>
                 <el-table-column :label="t('common.status')" width="100">
                   <template #default="{ row }">
-                    <el-tag size="small" :type="statusTagType(row.status)" effect="plain">
-                      {{ itemStatusLabel(row.status) }}
+                    <el-tag
+                      size="small"
+                      :type="statusTagType(attrEffectiveStatus(row as SemanticAttribute))"
+                      effect="plain"
+                    >
+                      {{ itemStatusLabel(attrEffectiveStatus(row as SemanticAttribute)) }}
                     </el-tag>
                   </template>
                 </el-table-column>
@@ -1362,6 +1935,68 @@ function selectCanvasNode(id: string): void {
                   <span>{{ t('ontology.noAttributes') }}</span>
                 </template>
               </el-table>
+
+              <div class="metrics-panel">
+                <div class="pane-title-row">
+                  <div class="pane-title">{{ t('ontology.metrics') }}</div>
+                </div>
+                <p class="sub">{{ t('ontology.metricsHint') }}</p>
+                <el-table :data="detail.metrics ?? []" size="small">
+                  <el-table-column prop="code" :label="t('ontology.metricCode')" min-width="140" />
+                  <el-table-column prop="name" :label="t('ontology.metricName')" min-width="120" />
+                  <el-table-column prop="formula" :label="t('ontology.metricFormula')" min-width="220" />
+                  <el-table-column prop="unit" :label="t('ontology.metricUnit')" width="70" />
+                  <el-table-column :label="t('common.status')" width="100">
+                    <template #default="{ row }">
+                      <el-tag size="small" :type="statusTagType((row as SemanticMetric).status)">
+                        {{ itemStatusLabel((row as SemanticMetric).status) }}
+                      </el-tag>
+                    </template>
+                  </el-table-column>
+                  <el-table-column width="260">
+                    <template #default="{ row }">
+                      <el-button
+                        v-if="(row as SemanticMetric).status === 'approved'"
+                        link
+                        type="primary"
+                        :loading="sqlPreviewBusy"
+                        @click="previewMetricSql(row as SemanticMetric)"
+                      >
+                        {{ t('ontology.sqlPreview') }}
+                      </el-button>
+                      <el-button
+                        v-if="(row as SemanticMetric).status === 'approved'"
+                        link
+                        type="warning"
+                        @click="openTryRun(row as SemanticMetric)"
+                      >
+                        {{ t('ontology.metricTryRun') }}
+                      </el-button>
+                      <template v-if="isDraft">
+                        <el-button
+                          v-if="(row as SemanticMetric).status === 'draft'"
+                          link
+                          type="success"
+                          @click="approveMetric(row as SemanticMetric)"
+                        >
+                          {{ t('ontology.metricApprove') }}
+                        </el-button>
+                        <el-button
+                          v-if="(row as SemanticMetric).status !== 'archived'"
+                          link
+                          type="info"
+                          @click="archiveMetric(row as SemanticMetric)"
+                        >
+                          {{ t('ontology.metricArchive') }}
+                        </el-button>
+                      </template>
+                    </template>
+                  </el-table-column>
+                  <template #empty>
+                    <span>{{ t('ontology.metricEmpty') }}</span>
+                  </template>
+                </el-table>
+              </div>
 
               <div v-if="selectedEntityId" class="evidence-panel">
                 <div class="pane-title-row">
@@ -1475,6 +2110,181 @@ function selectCanvasNode(id: string): void {
       <el-button @click="entityDialog = false">{{ t('common.cancel') }}</el-button>
       <el-button type="primary" :loading="entitySaving" @click="submitEntity">
         {{ t('common.save') }}
+      </el-button>
+    </template>
+  </el-dialog>
+
+  <el-dialog
+    v-model="metricDialog"
+    :title="t('ontology.addMetric')"
+    width="720px"
+    destroy-on-close
+  >
+    <el-form :model="metricForm" label-width="140px">
+      <el-form-item :label="t('ontology.metricCode')">
+        <el-input v-model="metricForm.code" maxlength="64" />
+      </el-form-item>
+      <el-form-item :label="t('ontology.metricName')">
+        <el-input v-model="metricForm.name" maxlength="128" />
+      </el-form-item>
+      <el-form-item :label="t('ontology.metricDescription')">
+        <el-input v-model="metricForm.description" type="textarea" :rows="2" maxlength="1024" />
+      </el-form-item>
+      <el-form-item :label="t('ontology.metricFormula')">
+        <el-input v-model="metricForm.formula" maxlength="512" />
+      </el-form-item>
+      <el-form-item :label="t('ontology.metricAggregation')">
+        <el-select v-model="metricForm.aggregation" style="width: 100%">
+          <el-option value="ratio" label="ratio" />
+          <el-option value="sum" label="sum" />
+          <el-option value="avg" label="avg" />
+          <el-option value="count" label="count" />
+          <el-option value="min" label="min" />
+          <el-option value="max" label="max" />
+          <el-option value="expression" label="expression" />
+        </el-select>
+      </el-form-item>
+      <el-form-item :label="t('ontology.metricExpression')">
+        <el-input v-model="metricForm.expression" maxlength="1024" />
+      </el-form-item>
+      <el-form-item :label="t('ontology.metricUnit')">
+        <el-input v-model="metricForm.unit" maxlength="32" />
+      </el-form-item>
+      <el-form-item :label="t('ontology.metricPrecision')">
+        <el-input-number v-model="metricForm.precision" :min="0" :max="8" />
+      </el-form-item>
+      <el-form-item :label="t('ontology.metricAliases')">
+        <el-input v-model="metricForm.aliases" placeholder="达成率,ProductionAchievementRate" />
+      </el-form-item>
+      <el-form-item :label="t('ontology.metricLanguage')">
+        <el-input v-model="metricForm.language" maxlength="16" />
+      </el-form-item>
+      <el-form-item :label="t('ontology.metricOwners')">
+        <el-input v-model="metricForm.owners" :placeholder="t('ontology.metricOwnersHint')" />
+      </el-form-item>
+      <el-form-item :label="t('ontology.metricNumeratorAttr')">
+        <el-select v-model="metricForm.numerator_attr_id" clearable filterable style="width: 100%">
+          <el-option
+            v-for="a in detail?.attributes ?? []"
+            :key="a.id"
+            :label="`${a.name} (${a.label})`"
+            :value="a.id"
+          />
+        </el-select>
+      </el-form-item>
+      <el-form-item :label="t('ontology.metricDenominatorAttr')">
+        <el-select v-model="metricForm.denominator_attr_id" clearable filterable style="width: 100%">
+          <el-option
+            v-for="a in detail?.attributes ?? []"
+            :key="`d-${a.id}`"
+            :label="`${a.name} (${a.label})`"
+            :value="a.id"
+          />
+        </el-select>
+      </el-form-item>
+      <el-form-item :label="t('ontology.metricTimeAttr')">
+        <el-select v-model="metricForm.time_attr_id" clearable filterable style="width: 100%">
+          <el-option
+            v-for="a in detail?.attributes ?? []"
+            :key="`t-${a.id}`"
+            :label="`${a.name} (${a.label})`"
+            :value="a.id"
+          />
+        </el-select>
+      </el-form-item>
+      <el-form-item :label="t('ontology.metricDefaultGrain')">
+        <el-select v-model="metricForm.default_time_grain" style="width: 100%">
+          <el-option v-for="g in ['day', 'week', 'month', 'quarter', 'year']" :key="g" :value="g" />
+        </el-select>
+      </el-form-item>
+      <el-form-item :label="t('ontology.metricSupportedGrains')">
+        <el-select
+          v-model="metricForm.supported_time_grains"
+          multiple
+          style="width: 100%"
+        >
+          <el-option v-for="g in ['day', 'week', 'month', 'quarter', 'year']" :key="g" :value="g" />
+        </el-select>
+      </el-form-item>
+      <el-form-item :label="t('ontology.metricRequiredFilters')">
+        <el-input v-model="metricForm.required_filters" placeholder="factory_external_id" />
+      </el-form-item>
+      <el-form-item :label="t('ontology.metricAllowedFilters')">
+        <el-input
+          v-model="metricForm.allowed_filters"
+          placeholder="factory_external_id,line_external_id"
+        />
+      </el-form-item>
+      <el-form-item :label="t('ontology.metricGroupBy')">
+        <el-select
+          v-model="metricForm.group_entity_ids"
+          multiple
+          filterable
+          clearable
+          style="width: 100%"
+        >
+          <el-option
+            v-for="e in detail?.entities ?? []"
+            :key="e.id"
+            :label="`${e.local_name} (${e.label})`"
+            :value="e.id"
+          />
+        </el-select>
+      </el-form-item>
+    </el-form>
+    <template #footer>
+      <el-button @click="metricDialog = false">{{ t('common.cancel') }}</el-button>
+      <el-button type="primary" :loading="metricSaving" @click="submitMetric">
+        {{ t('common.save') }}
+      </el-button>
+    </template>
+  </el-dialog>
+
+  <el-dialog
+    v-model="sqlPreviewVisible"
+    :title="t('ontology.sqlPreview')"
+    width="720px"
+    destroy-on-close
+  >
+    <el-skeleton v-if="sqlPreviewBusy" animated :rows="6" />
+    <pre v-else class="sql-preview">{{ sqlPreviewText }}</pre>
+    <template #footer>
+      <el-button type="primary" @click="sqlPreviewVisible = false">{{ t('common.ok') }}</el-button>
+    </template>
+  </el-dialog>
+
+  <el-dialog
+    v-model="tryRunVisible"
+    :title="t('ontology.metricTryRun')"
+    width="640px"
+    destroy-on-close
+  >
+    <el-form label-width="120px">
+      <el-form-item :label="t('ontology.metricCode')">
+        <span>{{ tryRunMetric?.code }}</span>
+      </el-form-item>
+      <el-form-item :label="t('ontology.tryRunMode')">
+        <el-radio-group v-model="tryRunMode">
+          <el-radio-button value="auto">auto</el-radio-button>
+          <el-radio-button value="mirror">mirror</el-radio-button>
+          <el-radio-button value="federated">federated</el-radio-button>
+        </el-radio-group>
+      </el-form-item>
+      <el-form-item :label="t('ontology.tryRunFilters')">
+        <el-input
+          v-model="tryRunFilters"
+          type="textarea"
+          :rows="2"
+          placeholder="factory_external_id=FAC-01"
+        />
+      </el-form-item>
+    </el-form>
+    <el-skeleton v-if="tryRunBusy" animated :rows="4" />
+    <pre v-else-if="tryRunResult" class="sql-preview">{{ tryRunResult }}</pre>
+    <template #footer>
+      <el-button @click="tryRunVisible = false">{{ t('common.cancel') }}</el-button>
+      <el-button type="primary" :loading="tryRunBusy" @click="submitTryRun">
+        {{ t('ontology.metricTryRun') }}
       </el-button>
     </template>
   </el-dialog>
@@ -1818,6 +2628,10 @@ function selectCanvasNode(id: string): void {
   flex-wrap: wrap;
   gap: 8px;
   flex-shrink: 0;
+  align-items: center;
+}
+.drift-alert-badge {
+  margin-left: 0;
 }
 .studio-layout {
   display: grid;
@@ -1828,6 +2642,29 @@ function selectCanvasNode(id: string): void {
 .version-pane {
   border-right: 1px solid var(--el-border-color-lighter);
   padding-right: 8px;
+}
+.metrics-panel {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--el-border-color-lighter);
+}
+.sql-preview {
+  margin: 0;
+  max-height: 420px;
+  overflow: auto;
+  padding: 12px;
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+  background: var(--el-fill-color-light);
+  border-radius: 6px;
+}
+.metrics-panel .sub,
+.evidence-panel .sub {
+  margin: 0 0 8px;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
 }
 .evidence-panel {
   margin-top: 16px;

@@ -8,6 +8,7 @@ import {
   createStructuredLink,
   createStructuredRecord,
   createStructuredSource,
+  updateStructuredRecord,
   deleteObjectRelation,
   deleteStructuredLink,
   deleteStructuredSource,
@@ -562,6 +563,7 @@ async function submitDomain(): Promise<void> {
 }
 
 const recordDialog = ref(false)
+const editingRecordId = ref<string | null>(null)
 const recordFormRef = ref<FormInstance>()
 const recordForm = reactive({
   source_id: '',
@@ -620,6 +622,7 @@ function openRecordDialog(): void {
     ElMessage.warning(t('structured.needSource'))
     return
   }
+  editingRecordId.value = null
   recordForm.source_id = sources.value[0]!.id
   recordForm.object_type = industrialObjectTypes.value[0] ?? ''
   recordForm.external_id = ''
@@ -628,6 +631,20 @@ function openRecordDialog(): void {
   recordForm.parent_object_type = ''
   recordForm.parent_external_id = ''
   recordForm.attrs_json = '{}'
+  void onRecordObjectTypeChange(recordForm.object_type)
+  recordDialog.value = true
+}
+
+function openEditRecord(row: StructuredRecord): void {
+  editingRecordId.value = row.id
+  recordForm.source_id = row.source_id
+  recordForm.object_type = row.object_type
+  recordForm.external_id = row.external_id
+  recordForm.title = row.title
+  recordForm.status = row.status
+  recordForm.parent_object_type = row.parent_object_type || ''
+  recordForm.parent_external_id = row.parent_external_id || ''
+  recordForm.attrs_json = JSON.stringify(row.attrs || {}, null, 2)
   void onRecordObjectTypeChange(recordForm.object_type)
   recordDialog.value = true
 }
@@ -653,19 +670,30 @@ async function submitRecord(): Promise<void> {
   }
   recordSaving.value = true
   try {
-    await createStructuredRecord({
-      domain_id: activeDomain.value.id,
-      source_id: recordForm.source_id,
-      object_type: recordForm.object_type.trim(),
-      external_id: recordForm.external_id.trim(),
-      title: recordForm.title.trim(),
-      status: recordForm.status.trim() || 'active',
-      parent_object_type: parentType,
-      parent_external_id: parentExt,
-      attrs,
-    })
+    if (editingRecordId.value) {
+      await updateStructuredRecord(editingRecordId.value, {
+        title: recordForm.title.trim(),
+        status: recordForm.status.trim() || 'active',
+        parent_object_type: parentType,
+        parent_external_id: parentExt,
+        attrs,
+      })
+    } else {
+      await createStructuredRecord({
+        domain_id: activeDomain.value.id,
+        source_id: recordForm.source_id,
+        object_type: recordForm.object_type.trim(),
+        external_id: recordForm.external_id.trim(),
+        title: recordForm.title.trim(),
+        status: recordForm.status.trim() || 'active',
+        parent_object_type: parentType,
+        parent_external_id: parentExt,
+        attrs,
+      })
+    }
     ElMessage.success(t('common.saved'))
     recordDialog.value = false
+    editingRecordId.value = null
     await loadRows()
   } finally {
     recordSaving.value = false
@@ -954,6 +982,13 @@ onMounted(async () => {
                 <template #default="{ row }">
                   <span v-if="row.attrs?.qty != null">{{ row.attrs.qty }}{{ row.attrs.uom ? ` ${row.attrs.uom}` : '' }}</span>
                   <span v-else>—</span>
+                </template>
+              </el-table-column>
+              <el-table-column :label="t('common.actions')" width="90" fixed="right">
+                <template #default="{ row }">
+                  <el-button link type="primary" @click.stop="openEditRecord(row as StructuredRecord)">
+                    {{ t('common.edit') }}
+                  </el-button>
                 </template>
               </el-table-column>
             </el-table>
@@ -1296,7 +1331,11 @@ onMounted(async () => {
       </template>
     </el-dialog>
 
-    <el-dialog v-model="recordDialog" :title="t('structured.createRecord')" width="560px">
+    <el-dialog
+      v-model="recordDialog"
+      :title="editingRecordId ? t('structured.editRecord') : t('structured.createRecord')"
+      width="560px"
+    >
       <el-form ref="recordFormRef" :model="recordForm" :rules="recordRules" label-position="top">
         <el-form-item :label="t('structured.sources')" prop="source_id">
           <el-select v-model="recordForm.source_id" style="width: 100%">

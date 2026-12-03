@@ -6,8 +6,18 @@ from fastapi import APIRouter, Depends, Query, Response
 
 from app.api.deps import AuthzCacheDep, DbSessionDep, RequestContextDep, require_permission
 from app.schemas.semantic import (
+    OpenExecutePlanIn,
+    OpenExecutePlanOut,
+    OpenPlanQueryIn,
+    OpenPlanSqlPreviewOut,
+    SchemaDriftCheckIn,
+    SchemaDriftCheckOut,
     SchemaImportIn,
     SchemaImportOut,
+    SemanticAcceptRemapBatchIn,
+    SemanticAcceptRemapBatchOut,
+    SemanticAcceptRemapIn,
+    SemanticAcceptRemapOut,
     SemanticAttributeCreate,
     SemanticAttributeOut,
     SemanticAttributeUpdate,
@@ -20,11 +30,15 @@ from app.schemas.semantic import (
     SemanticItemStatusUpdate,
     SemanticMappingCreate,
     SemanticMappingOut,
+    SemanticMetricCreate,
+    SemanticMetricOut,
+    SemanticMetricUpdate,
     SemanticSuggestOut,
     SemanticVersionCreate,
     SemanticVersionDetailOut,
     SemanticVersionOut,
 )
+from app.services.ontology_studio.query_plan import QueryPlanService
 from app.services.ontology_studio.service import OntologyStudioService
 
 router = APIRouter(
@@ -95,6 +109,20 @@ async def get_published(service: StudioDep) -> SemanticVersionDetailOut | None:
 async def import_schema(data: SchemaImportIn, service: StudioDep) -> SchemaImportOut:
     """OS2: import table/column JSON into a draft semantic version (idempotent)."""
     return await service.import_schema(data)
+
+
+@router.post("/schema-drift/check", response_model=SchemaDriftCheckOut)
+async def check_schema_drift(
+    data: SchemaDriftCheckIn,
+    session: DbSessionDep,
+    ctx: RequestContextDep,
+) -> SchemaDriftCheckOut:
+    """Compare current source schema vs published mappings; mark stale/invalid."""
+    from app.services.ontology_studio.schema_drift import SchemaDriftService
+
+    return await SchemaDriftService(
+        session, org_id=ctx.user.org_id, actor_id=ctx.user.id
+    ).check(data)
 
 
 @router.post(
@@ -187,6 +215,77 @@ async def set_mapping_status(
     mapping_id: str, data: SemanticItemStatusUpdate, service: StudioDep
 ) -> SemanticMappingOut:
     return await service.set_mapping_status(mapping_id, data.status)
+
+
+@router.post(
+    "/mappings/{mapping_id}/accept-remap",
+    response_model=SemanticAcceptRemapOut,
+)
+async def accept_remap(
+    mapping_id: str, data: SemanticAcceptRemapIn, service: StudioDep
+) -> SemanticAcceptRemapOut:
+    """Apply remap suggestion onto a draft forked from active published (never mutates published)."""
+    return await service.accept_remap(mapping_id, data)
+
+
+@router.post(
+    "/mappings/accept-remap-batch",
+    response_model=SemanticAcceptRemapBatchOut,
+)
+async def accept_remap_batch(
+    data: SemanticAcceptRemapBatchIn, service: StudioDep
+) -> SemanticAcceptRemapBatchOut:
+    """Apply many remap suggestions onto a single draft fork."""
+    return await service.accept_remap_batch(data)
+
+
+@router.post("/metrics/plan-preview", response_model=OpenPlanSqlPreviewOut)
+async def plan_preview(
+    data: OpenPlanQueryIn,
+    session: DbSessionDep,
+    ctx: RequestContextDep,
+) -> OpenPlanSqlPreviewOut:
+    """Compile federated whitelist SQL for a published metric (read-only, no execute)."""
+    return await QueryPlanService(
+        session, org_id=ctx.user.org_id, user=ctx.user
+    ).preview_sql(data)
+
+
+@router.post("/metrics/execute", response_model=OpenExecutePlanOut)
+async def execute_metric_plan(
+    data: OpenExecutePlanIn,
+    session: DbSessionDep,
+    ctx: RequestContextDep,
+) -> OpenExecutePlanOut:
+    """Try-run a published Metric (mirror|federated|auto) for Studio Steward."""
+    return await QueryPlanService(
+        session, org_id=ctx.user.org_id, user=ctx.user
+    ).execute(data)
+
+
+@router.post(
+    "/versions/{version_id}/metrics",
+    response_model=SemanticMetricOut,
+    status_code=201,
+)
+async def add_metric(
+    version_id: str, data: SemanticMetricCreate, service: StudioDep
+) -> SemanticMetricOut:
+    return await service.add_metric(version_id, data)
+
+
+@router.patch("/metrics/{metric_id}", response_model=SemanticMetricOut)
+async def update_metric(
+    metric_id: str, data: SemanticMetricUpdate, service: StudioDep
+) -> SemanticMetricOut:
+    return await service.update_metric(metric_id, data)
+
+
+@router.patch("/metrics/{metric_id}/status", response_model=SemanticMetricOut)
+async def set_metric_status(
+    metric_id: str, data: SemanticItemStatusUpdate, service: StudioDep
+) -> SemanticMetricOut:
+    return await service.set_metric_status(metric_id, data.status)
 
 
 @router.get(

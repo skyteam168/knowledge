@@ -24,6 +24,8 @@ class NotificationKind:
     GAP_RESOLVED = "gap_resolved"
     GAP_OVERDUE = "gap_overdue"
     REVIEW_REQUESTED = "review_requested"
+    SCHEMA_DRIFT_INVALID = "schema_drift_invalid"
+    SCHEMA_DRIFT_STALE = "schema_drift_stale"
 
 
 async def notify(
@@ -69,8 +71,22 @@ class NotificationService(BaseService):
     def repo(self) -> NotificationRepository:
         return NotificationRepository(self.session)
 
-    async def list_page(self, *, unread_only: bool, page: int, size: int) -> Page[NotificationOut]:
-        stmt = self.repo.list_stmt(self.org_id, self.ctx.user.id, unread_only)
+    async def list_page(
+        self,
+        *,
+        unread_only: bool,
+        page: int,
+        size: int,
+        kinds: list[str] | None = None,
+        resource_type: str | None = None,
+    ) -> Page[NotificationOut]:
+        stmt = self.repo.list_stmt(
+            self.org_id,
+            self.ctx.user.id,
+            unread_only,
+            kinds=kinds,
+            resource_type=resource_type,
+        )
         rows, total = await paginate(self.session, stmt, page, size)
         return Page(
             items=[NotificationOut.model_validate(r) for r in rows],
@@ -81,6 +97,10 @@ class NotificationService(BaseService):
 
     async def unread_count(self) -> int:
         return await self.repo.unread_count(self.org_id, self.ctx.user.id)
+
+    async def unread_summary(self) -> tuple[int, dict[str, int]]:
+        by_kind = await self.repo.unread_counts_by_kind(self.org_id, self.ctx.user.id)
+        return sum(by_kind.values()), by_kind
 
     async def mark_read(self, ids: list[str] | None) -> int:
         return await self.repo.mark_read(self.org_id, self.ctx.user.id, ids, utcnow())

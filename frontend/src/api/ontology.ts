@@ -11,6 +11,8 @@ import type {
   OntologyRule,
   OntologyRuleCreate,
   OntologyRuleUpdate,
+  SchemaDriftCheckIn,
+  SchemaDriftCheckOut,
   SchemaImportIn,
   SchemaImportOut,
   SemanticAttribute,
@@ -25,6 +27,9 @@ import type {
   SemanticItemStatus,
   SemanticMapping,
   SemanticMappingCreate,
+  SemanticMetric,
+  SemanticMetricCreate,
+  SemanticMetricUpdate,
   SemanticSuggestOut,
   SemanticVersion,
   SemanticVersionCreate,
@@ -99,6 +104,118 @@ export const addSemanticEvidence = (versionId: string, body: SemanticEvidenceCre
 export const deleteSemanticEvidence = async (evidenceId: string) => {
   await http.delete(`${BASE}/evidences/${evidenceId}`)
 }
+
+export const checkSchemaDrift = (body: SchemaDriftCheckIn, opts?: { silent?: boolean }) =>
+  post<SchemaDriftCheckOut>(`${BASE}/schema-drift/check`, body, { silent: opts?.silent })
+
+export const acceptSemanticRemap = (
+  mappingId: string,
+  body: { column_name: string; column_data_type?: string | null },
+) =>
+  post<{
+    draft_version_id: string
+    mapping_id: string
+    attribute_id: string
+    table_name: string
+    old_column: string
+    new_column: string
+    status: string
+  }>(`${BASE}/mappings/${mappingId}/accept-remap`, body)
+
+export const acceptSemanticRemapBatch = (
+  body: {
+    items: Array<{
+      mapping_id: string
+      column_name: string
+      column_data_type?: string | null
+    }>
+    approve_mappings?: boolean
+    publish?: boolean
+  },
+) =>
+  post<{
+    draft_version_id: string
+    applied: Array<{
+      draft_version_id: string
+      mapping_id: string
+      attribute_id: string
+      table_name: string
+      old_column: string
+      new_column: string
+      status: string
+    }>
+    skipped: Array<{ mapping_id: string; reason: string }>
+    approved_mapping_ids: string[]
+    published: boolean
+    published_version_id: string | null
+  }>(`${BASE}/mappings/accept-remap-batch`, body)
+
+export const previewMetricPlanSql = (
+  body: {
+    metric_id?: string
+    code?: string
+    filters?: Record<string, unknown>
+    group_by?: string[]
+    execution_mode?: string
+  },
+  opts?: { silent?: boolean },
+) =>
+  post<{
+    metric_code: string
+    dialect: string | null
+    preferred_backend: string | null
+    eligible: boolean
+    reason: string | null
+    statements: Array<{
+      kind: string
+      role: string | null
+      table_name: string | null
+      sql: string
+      params: unknown[]
+    }>
+    warnings: Array<Record<string, unknown>>
+  }>(`${BASE}/metrics/plan-preview`, body, { silent: opts?.silent })
+
+export const executeMetricPlan = (
+  body: {
+    metric_id?: string
+    code?: string
+    filters?: Record<string, unknown>
+    group_by?: string[]
+    execution_mode?: string
+    max_rows?: number
+  },
+  opts?: { silent?: boolean },
+) =>
+  post<{
+    metric_code: string
+    value: number | null
+    unit: string | null
+    scanned_rows: number
+    truncated: boolean
+    elapsed_ms: number
+    execution_backend: string
+    groups: Array<{
+      group: Record<string, string>
+      value: number | null
+      detail: Record<string, number | null>
+    }>
+    plan: {
+      preferred_backend?: string | null
+      warnings?: Array<Record<string, unknown>>
+    }
+  }>(`${BASE}/metrics/execute`, body, { silent: opts?.silent })
+
+export const addSemanticMetric = (versionId: string, body: SemanticMetricCreate) =>
+  post<SemanticMetric>(`${BASE}/versions/${versionId}/metrics`, body)
+
+export const updateSemanticMetric = async (metricId: string, body: SemanticMetricUpdate) =>
+  (await http.patch<SemanticMetric>(`${BASE}/metrics/${metricId}`, body)).data
+
+export const setSemanticMetricStatus = async (
+  metricId: string,
+  status: SemanticItemStatus,
+) => (await http.patch<SemanticMetric>(`${BASE}/metrics/${metricId}/status`, { status })).data
 
 export const listOntologyRules = () => get<OntologyRule[]>(`${BASE}/rules`)
 

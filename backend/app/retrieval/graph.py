@@ -17,6 +17,8 @@ from sqlalchemy import String, and_, cast, func, literal, select, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import ColumnElement
 
+from app.core.config import get_settings
+from app.graph.neo4j import graph_read_backend
 from app.models import KnowledgeObject, KoEntry, KoRelation, KoStatus
 from app.retrieval.config import GraphConfig, Route
 from app.retrieval.filters import SearchFilter
@@ -83,6 +85,8 @@ async def traverse_ko_relations(
     direction: GraphDirection = "both",
 ) -> list[GraphNeighbor]:
     """Return distinct published KO neighbours within `max_hops` (excluding seeds)."""
+    if graph_read_backend(get_settings()) != "postgres":
+        raise RuntimeError("traverse reads PostgreSQL")
     seeds = list(dict.fromkeys(kid for kid in seed_ko_ids if kid))
     if not seeds or max_hops < 1 or limit < 1:
         return []

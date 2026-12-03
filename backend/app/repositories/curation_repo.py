@@ -459,12 +459,26 @@ class NotificationRepository:
         )
         return (await self.session.execute(stmt)).first() is not None
 
-    def list_stmt(self, org_id: str, user_id: str, unread_only: bool) -> Select[Notification]:
+    def list_stmt(
+        self,
+        org_id: str,
+        user_id: str,
+        unread_only: bool,
+        *,
+        kinds: Sequence[str] | None = None,
+        resource_type: str | None = None,
+    ) -> Select[Notification]:
         stmt = select(Notification).where(
             Notification.org_id == org_id, Notification.user_id == user_id
         )
         if unread_only:
             stmt = stmt.where(Notification.read_at.is_(None))
+        if kinds:
+            cleaned = [k.strip() for k in kinds if k and str(k).strip()]
+            if cleaned:
+                stmt = stmt.where(Notification.kind.in_(cleaned))
+        if resource_type and resource_type.strip():
+            stmt = stmt.where(Notification.resource_type == resource_type.strip())
         return stmt.order_by(Notification.created_at.desc(), Notification.id)
 
     async def unread_count(self, org_id: str, user_id: str) -> int:
@@ -474,6 +488,21 @@ class NotificationRepository:
             Notification.read_at.is_(None),
         )
         return int((await self.session.execute(stmt)).scalar_one())
+
+    async def unread_counts_by_kind(
+        self, org_id: str, user_id: str
+    ) -> dict[str, int]:
+        stmt = (
+            select(Notification.kind, func.count())
+            .where(
+                Notification.org_id == org_id,
+                Notification.user_id == user_id,
+                Notification.read_at.is_(None),
+            )
+            .group_by(Notification.kind)
+        )
+        rows = (await self.session.execute(stmt)).all()
+        return {str(kind): int(cnt) for kind, cnt in rows}
 
     async def mark_read(
         self, org_id: str, user_id: str, ids: Sequence[str] | None, now: datetime

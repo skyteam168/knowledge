@@ -82,6 +82,13 @@ class Settings(BaseSettings):
     # Compose mounts deploy/opensearch/analysis → /opensearch-analysis on backend.
     opensearch_synonyms_file: str = ""
 
+    # Derived graph. Off by default: modeling APIs and traverse stay on PostgreSQL.
+    neo4j_enabled: bool = False
+    neo4j_uri: str = "bolt://127.0.0.1:7687"
+    neo4j_user: str = "neo4j"
+    neo4j_password: str = "ekb-neo4j"
+    neo4j_database: str = "neo4j"
+
     # Readers use the aliases; physical names are `{alias}_v{generation}`.
     index_alias: str = "kb_chunks"
     index_write_batch_size: int = 128
@@ -370,6 +377,11 @@ class Settings(BaseSettings):
     # ---- structured mirror connectors (CSV / REST → equip_* tables) ----
     structured_sync_check_interval_seconds: float = 60.0
     structured_http_timeout_seconds: float = 30.0
+    # Schema drift: probe SQL connectors vs published mappings (default hourly).
+    schema_drift_check_interval_seconds: float = 3600.0
+    # Optional outbound webhook (WeCom/DingTalk gateway). Empty = in-app notify only.
+    schema_drift_webhook_url: str = ""
+    schema_drift_webhook_timeout_seconds: float = 5.0
 
     # ---- QR-code login: OIDC bridge for WeCom / DingTalk (Keycloak identity provider) ----
     # Browser-facing base URL of this platform (nginx), used in OAuth redirect URIs.

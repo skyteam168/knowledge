@@ -29,3 +29,9 @@ deploy/certs/*.crt
 .DS_Store
 
 deploy/.env.llm.runtime
+
+# S6 synthetic corpus (regenerate via `eval s6-scaffold`)
+backend/tests/fixtures/s6_scaffold/docs/
+backend/tests/fixtures/s6_scaffold/review.jsonl
+backend/tests/fixtures/r1_spotcheck.jsonl
+docs/testing/s6-review-batch.md

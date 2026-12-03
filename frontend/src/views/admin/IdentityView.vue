@@ -1,13 +1,15 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
+import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus'
 import {
   addIdentifier,
   createCanonical,
+  deleteIdentifier,
   getCanonical,
   listCanonical,
   listIdentityConflicts,
+  resolveConflict,
 } from '@/api/identity'
 import type { CanonicalEntity, IdentifierOut } from '@/api/types'
 import EmptyState from '@/components/EmptyState.vue'
@@ -26,6 +28,7 @@ const objectType = ref('')
 const drawer = ref(false)
 const detail = ref<CanonicalEntity | null>(null)
 const detailLoading = ref(false)
+const resolving = ref(false)
 
 const createDialog = ref(false)
 const createSaving = ref(false)
@@ -117,6 +120,68 @@ async function submitId(): Promise<void> {
   }
 }
 
+async function removeIdentifier(row: IdentifierOut): Promise<void> {
+  if (!detail.value) return
+  try {
+    await ElMessageBox.confirm(t('identity.deleteIdConfirm'), t('common.delete'), {
+      type: 'warning',
+    })
+  } catch {
+    return
+  }
+  await deleteIdentifier(row.id)
+  ElMessage.success(t('common.deleted'))
+  detail.value = await getCanonical(detail.value.id)
+  await load()
+}
+
+async function clearConflict(row: CanonicalEntity): Promise<void> {
+  resolving.value = true
+  try {
+    await resolveConflict(row.id, { action: 'clear' })
+    ElMessage.success(t('identity.conflictCleared'))
+    if (detail.value?.id === row.id) {
+      detail.value = await getCanonical(row.id)
+    }
+    await load()
+  } finally {
+    resolving.value = false
+  }
+}
+
+async function mergeConflict(row: CanonicalEntity): Promise<void> {
+  const others = items.value.filter((x) => x.id !== row.id)
+  if (!others.length) {
+    ElMessage.warning(t('identity.needSurvivor'))
+    return
+  }
+  const survivorId = others[0]?.id
+  if (!survivorId) return
+  try {
+    await ElMessageBox.confirm(
+      t('identity.mergeConfirm', { name: others[0].display_name }),
+      t('identity.mergeInto'),
+      { type: 'warning' },
+    )
+  } catch {
+    return
+  }
+  resolving.value = true
+  try {
+    const out = await resolveConflict(row.id, {
+      action: 'merge_into',
+      survivor_id: survivorId,
+    })
+    ElMessage.success(
+      t('identity.mergeOk', { n: out.moved_identifiers, name: out.survivor?.display_name ?? '' }),
+    )
+    drawer.value = false
+    await load()
+  } finally {
+    resolving.value = false
+  }
+}
+
 function onTabChange(): void {
   page.value = 1
   void load()
@@ -160,6 +225,31 @@ onMounted(load)
       <el-table-column :label="t('identity.updated')" width="170">
         <template #default="{ row }">{{ formatDateTime(row.updated_at) }}</template>
       </el-table-column>
+      <el-table-column
+        v-if="tab === 'conflicts'"
+        :label="t('common.actions')"
+        width="200"
+        fixed="right"
+      >
+        <template #default="{ row }">
+          <el-button
+            link
+            type="primary"
+            :loading="resolving"
+            @click.stop="clearConflict(row as CanonicalEntity)"
+          >
+            {{ t('identity.clearConflict') }}
+          </el-button>
+          <el-button
+            link
+            type="warning"
+            :loading="resolving"
+            @click.stop="mergeConflict(row as CanonicalEntity)"
+          >
+            {{ t('identity.mergeInto') }}
+          </el-button>
+        </template>
+      </el-table-column>
       <template #empty>
         <EmptyState :description="t('identity.empty')" />
       </template>
@@ -194,7 +284,19 @@ onMounted(load)
               {{ (row as IdentifierOut).is_primary ? 'Y' : '' }}
             </template>
           </el-table-column>
+          <el-table-column :label="t('common.actions')" width="80">
+            <template #default="{ row }">
+              <el-button link type="danger" @click="removeIdentifier(row as IdentifierOut)">
+                {{ t('common.delete') }}
+              </el-button>
+            </template>
+          </el-table-column>
         </el-table>
+        <div v-if="detail.status === 'conflict'" class="conflict-actions">
+          <el-button type="primary" :loading="resolving" @click="clearConflict(detail)">
+            {{ t('identity.clearConflict') }}
+          </el-button>
+        </div>
       </template>
     </div>
   </el-drawer>
@@ -273,5 +375,8 @@ onMounted(load)
   justify-content: space-between;
   align-items: center;
   margin: 16px 0 8px;
+}
+.conflict-actions {
+  margin-top: 16px;
 }
 </style>

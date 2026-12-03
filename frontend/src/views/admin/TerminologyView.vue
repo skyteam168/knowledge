@@ -5,15 +5,23 @@ import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'elem
 import type { EChartsCoreOption } from 'echarts/core'
 import {
   addTerminologyAlias,
+  addTerminologyRelation,
   createTerminologyEntity,
   deleteTerminologyAlias,
   deleteTerminologyEntity,
+  deleteTerminologyRelation,
   getTerminologyNeighborhood,
   listTerminologyEntities,
+  listTerminologyRelations,
   syncTerminologySynonyms,
   updateTerminologyEntity,
 } from '@/api/terminology'
-import type { TerminologyEntity, TerminologyNeighborhood } from '@/api/types'
+import type {
+  TerminologyEntity,
+  TerminologyNeighborhood,
+  TerminologyRelation,
+  TerminologyRelationKind,
+} from '@/api/types'
 import EChart from '@/components/charts/EChart.vue'
 import EmptyState from '@/components/EmptyState.vue'
 import { formatDateTime } from '@/utils/format'
@@ -49,6 +57,8 @@ const ENTITY_TYPES = [
   'other',
   'component',
   'failure_mode',
+  'material',
+  'product',
 ] as const
 const STATUSES = ['active', 'disabled'] as const
 
@@ -87,6 +97,9 @@ const form = reactive({
   canonical_name: '',
   entity_type: 'it_term',
   description: '',
+  english_name: '',
+  business_abbr: '',
+  source: '',
   status: 'active',
   aliasesText: '',
 })
@@ -102,6 +115,9 @@ function openDialog(entity: TerminologyEntity | null): void {
   form.canonical_name = entity?.canonical_name ?? ''
   form.entity_type = entity?.entity_type ?? 'it_term'
   form.description = entity?.description ?? ''
+  form.english_name = entity?.english_name ?? ''
+  form.business_abbr = entity?.business_abbr ?? ''
+  form.source = entity?.source ?? ''
   form.status = entity?.status ?? 'active'
   form.aliasesText = ''
   dialogVisible.value = true
@@ -124,6 +140,9 @@ async function submit(): Promise<void> {
         canonical_name: form.canonical_name.trim(),
         entity_type: form.entity_type,
         description: form.description.trim() || null,
+        english_name: form.english_name.trim() || null,
+        business_abbr: form.business_abbr.trim() || null,
+        source: form.source.trim() || null,
         status: form.status,
       })
     } else {
@@ -131,6 +150,9 @@ async function submit(): Promise<void> {
         canonical_name: form.canonical_name.trim(),
         entity_type: form.entity_type,
         description: form.description.trim() || null,
+        english_name: form.english_name.trim() || null,
+        business_abbr: form.business_abbr.trim() || null,
+        source: form.source.trim() || null,
         status: form.status,
         aliases: parseAliases(form.aliasesText),
       })
@@ -247,6 +269,82 @@ async function openGraph(entity: TerminologyEntity): Promise<void> {
   }
 }
 
+const RELATION_KINDS: TerminologyRelationKind[] = ['inherits', 'contains', 'related']
+const relationsVisible = ref(false)
+const relationsLoading = ref(false)
+const relationsSaving = ref(false)
+const relationsEntity = ref<TerminologyEntity | null>(null)
+const relations = ref<TerminologyRelation[]>([])
+const peerOptions = ref<TerminologyEntity[]>([])
+const relationForm = reactive({
+  kind: 'related' as TerminologyRelationKind,
+  to_id: '',
+})
+
+function relationKindLabel(kind: string): string {
+  const key = `terminology.relations.kinds.${kind}`
+  const translated = t(key)
+  return translated === key ? kind : translated
+}
+
+function peerName(id: string): string {
+  const hit = peerOptions.value.find((e) => e.id === id) || items.value.find((e) => e.id === id)
+  return hit?.canonical_name ?? id
+}
+
+async function openRelations(entity: TerminologyEntity): Promise<void> {
+  relationsEntity.value = entity
+  relationsVisible.value = true
+  relationsLoading.value = true
+  relationForm.kind = 'related'
+  relationForm.to_id = ''
+  try {
+    const [rels, page] = await Promise.all([
+      listTerminologyRelations(entity.id),
+      listTerminologyEntities({ page: 1, size: 200, status: 'active' }),
+    ])
+    relations.value = rels
+    peerOptions.value = page.items.filter((e) => e.id !== entity.id)
+  } finally {
+    relationsLoading.value = false
+  }
+}
+
+async function submitRelation(): Promise<void> {
+  const entity = relationsEntity.value
+  if (!entity || !relationForm.to_id) return
+  relationsSaving.value = true
+  try {
+    await addTerminologyRelation({
+      from_id: entity.id,
+      to_id: relationForm.to_id,
+      kind: relationForm.kind,
+    })
+    ElMessage.success(t('common.saved'))
+    relationForm.to_id = ''
+    relations.value = await listTerminologyRelations(entity.id)
+  } finally {
+    relationsSaving.value = false
+  }
+}
+
+async function removeRelation(row: TerminologyRelation): Promise<void> {
+  const entity = relationsEntity.value
+  if (!entity) return
+  try {
+    await ElMessageBox.confirm(
+      t('terminology.relations.deleteConfirm'),
+      t('terminology.relations.delete'),
+      { type: 'warning' },
+    )
+  } catch {
+    return
+  }
+  await deleteTerminologyRelation(row.id)
+  ElMessage.success(t('common.deleted'))
+  relations.value = await listTerminologyRelations(entity.id)
+}
+
 onMounted(load)
 </script>
 
@@ -322,6 +420,9 @@ onMounted(load)
         />
       </template>
       <el-table-column :label="t('terminology.canonicalName')" min-width="160" prop="canonical_name" />
+      <el-table-column :label="t('terminology.englishName')" min-width="120" prop="english_name" />
+      <el-table-column :label="t('terminology.businessAbbr')" width="100" prop="business_abbr" />
+      <el-table-column :label="t('terminology.source')" min-width="120" prop="source" />
       <el-table-column :label="t('terminology.entityType')" width="120">
         <template #default="{ row }">{{ typeLabel(row.entity_type) }}</template>
       </el-table-column>
@@ -362,8 +463,11 @@ onMounted(load)
       <el-table-column :label="t('common.updatedAt')" width="170">
         <template #default="{ row }">{{ formatDateTime(row.updated_at) }}</template>
       </el-table-column>
-      <el-table-column :label="t('common.actions')" width="220" fixed="right">
+      <el-table-column :label="t('common.actions')" width="300" fixed="right">
         <template #default="{ row }">
+          <el-button link type="primary" @click="openRelations(row as TerminologyEntity)">{{
+            t('terminology.relations.open')
+          }}</el-button>
           <el-button link type="primary" @click="openGraph(row as TerminologyEntity)">{{
             t('terminology.graph.preview')
           }}</el-button>
@@ -405,6 +509,15 @@ onMounted(load)
       <el-form-item :label="t('terminology.canonicalName')" prop="canonical_name">
         <el-input v-model="form.canonical_name" maxlength="256" />
       </el-form-item>
+      <el-form-item :label="t('terminology.englishName')">
+        <el-input v-model="form.english_name" maxlength="256" />
+      </el-form-item>
+      <el-form-item :label="t('terminology.businessAbbr')">
+        <el-input v-model="form.business_abbr" maxlength="64" />
+      </el-form-item>
+      <el-form-item :label="t('terminology.source')">
+        <el-input v-model="form.source" maxlength="256" />
+      </el-form-item>
       <el-form-item :label="t('terminology.entityType')">
         <el-select v-model="form.entity_type" style="width: 100%">
           <el-option
@@ -444,6 +557,84 @@ onMounted(load)
       }}</el-button>
     </template>
   </el-dialog>
+
+  <el-drawer
+    v-model="relationsVisible"
+    :title="
+      relationsEntity
+        ? t('terminology.relations.title', { name: relationsEntity.canonical_name })
+        : t('terminology.relations.open')
+    "
+    size="520px"
+    destroy-on-close
+  >
+    <div v-loading="relationsLoading" class="relations-pane">
+      <p class="graph-hint">{{ t('terminology.relations.hint') }}</p>
+      <el-form label-width="96px" class="relations-form" @submit.prevent>
+        <el-form-item :label="t('terminology.relations.kind')">
+          <el-select v-model="relationForm.kind" style="width: 100%">
+            <el-option
+              v-for="k in RELATION_KINDS"
+              :key="k"
+              :label="relationKindLabel(k)"
+              :value="k"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item :label="t('terminology.relations.to')">
+          <el-select
+            v-model="relationForm.to_id"
+            filterable
+            clearable
+            :placeholder="t('terminology.relations.toPlaceholder')"
+            style="width: 100%"
+          >
+            <el-option
+              v-for="peer in peerOptions"
+              :key="peer.id"
+              :label="peer.canonical_name"
+              :value="peer.id"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item>
+          <el-button
+            type="primary"
+            :loading="relationsSaving"
+            :disabled="!relationForm.to_id"
+            @click="submitRelation"
+          >
+            {{ t('terminology.relations.add') }}
+          </el-button>
+        </el-form-item>
+      </el-form>
+      <el-table :data="relations" row-key="id" size="small">
+        <template #empty>
+          <el-empty :description="t('terminology.relations.empty')" />
+        </template>
+        <el-table-column :label="t('terminology.relations.kind')" width="140">
+          <template #default="{ row }">{{ relationKindLabel(row.kind) }}</template>
+        </el-table-column>
+        <el-table-column :label="t('terminology.relations.to')" min-width="200">
+          <template #default="{ row }">
+            <span v-if="relationsEntity && row.from_id === relationsEntity.id">
+              {{ t('terminology.relations.fromHere') }} {{ peerName(row.to_id) }}
+            </span>
+            <span v-else>
+              {{ peerName(row.from_id) }} {{ t('terminology.relations.toHere') }}
+            </span>
+          </template>
+        </el-table-column>
+        <el-table-column :label="t('common.actions')" width="90" fixed="right">
+          <template #default="{ row }">
+            <el-button link type="danger" @click="removeRelation(row as TerminologyRelation)">
+              {{ t('terminology.relations.delete') }}
+            </el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+    </div>
+  </el-drawer>
 
   <el-drawer
     v-model="graphVisible"

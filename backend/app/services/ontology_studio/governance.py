@@ -121,17 +121,31 @@ class OntologyGovernanceService(BaseService):
         return [self._action_out(r) for r in rows]
 
     async def create_action_type(self, data: ActionTypeCreate) -> ActionTypeOut:
+        from app.services.action.runtime import BUILTIN_ACTIONS
+
+        name = data.name.strip()
+        allowed = {str(spec["name"]) for spec in BUILTIN_ACTIONS}
+        if name not in allowed:
+            raise ValidationAppError(
+                "Action type has no runtime handler",
+                detail={
+                    "code": "unknown_action_handler",
+                    "name": name,
+                    "allowed": sorted(allowed),
+                    "hint": "Only built-in handler names can be created/enabled for execute",
+                },
+            )
         existing = await self.session.scalar(
             select(ActionType).where(
                 ActionType.org_id == self.org_id,
-                ActionType.name == data.name.strip(),
+                ActionType.name == name,
             )
         )
         if existing is not None:
             raise ConflictError("Action type name already exists")
         row = ActionType(
             org_id=self.org_id,
-            name=data.name.strip(),
+            name=name,
             description=(data.description or "").strip() or None,
             input_schema=dict(data.input_schema or {}),
             preconditions=dict(data.preconditions or {}),

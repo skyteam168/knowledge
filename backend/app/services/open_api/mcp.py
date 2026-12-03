@@ -26,6 +26,7 @@ from app.schemas.open_api import (
     OpenRetrieveIn,
     OpenTraverseIn,
 )
+from app.schemas.semantic import OpenExecutePlanIn, OpenPlanQueryIn, SchemaDriftCheckIn
 from app.services.open_api.open_service import OpenApiService
 
 logger = logging.getLogger(__name__)
@@ -34,7 +35,11 @@ SUPPORTED_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 SERVER_INFO = {"name": "ekb-knowledge", "title": "企业知识库", "version": "1.0.0"}
 INSTRUCTIONS = (
     "企业知识库工具。先用 list_knowledge_bases 查看可访问的知识库；"
-    "用 describe_ontology 了解类/属性/关系合约；用 query_objects / get_object 查结构化对象；"
+    "用 describe_ontology 了解类/属性/关系合约；用 list_metrics / search_metrics / describe_metric "
+    "发现已发布业务指标口径；用 list_mappings / list_sources 查看映射与数据源；"
+    "用 check_schema_drift 检测源表相对 Published Mapping 的结构漂移（可省略 current_tables，对 SQL connector 自动 probe）；"
+    "用 plan_query / execute_plan 按 Metric 口径受控聚合（镜像默认；同源 SQL 可 federated；禁止自由 SQL；invalid Mapping 阻断）；"
+    "用 query_objects / get_object 查结构化对象；"
     "用 aggregate_objects 计数（如停机次数）；用 traverse 做有向多跳；也可用 entity_read / graph_traverse；"
     "用 list_actions / invoke_action 做受控写操作（高风险需先 approve）；"
     "用 search_knowledge 检索原文片段；用 ask_knowledge 获得带引用回答。只能访问授权知识库。"
@@ -186,6 +191,214 @@ TOOLS: dict[str, dict[str, Any]] = {
                     "type": "string",
                     "description": "published | platform | <published version_id>",
                     "default": "published",
+                },
+            },
+            "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": True},
+    },
+    "list_metrics": {
+        "name": "list_metrics",
+        "title": "列出业务指标",
+        "description": (
+            "列出当前组织已发布 Semantic Model 中的业务指标（Metric）。"
+            "草稿/未批准指标不可见。用于发现生产达成率等企业口径定义。"
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": True},
+    },
+    "search_metrics": {
+        "name": "search_metrics",
+        "title": "搜索业务指标",
+        "description": (
+            "按名称/编码/别名搜索已发布业务指标，例如 query=生产达成率。"
+            "返回匹配的 Metric 摘要；再用 describe_metric 取完整公式与依赖。"
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {
+                    "type": "string",
+                    "description": "指标名称、编码或别名关键词",
+                },
+            },
+            "required": ["query"],
+            "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": True},
+    },
+    "list_mappings": {
+        "name": "list_mappings",
+        "title": "列出字段映射",
+        "description": (
+            "列出当前已发布语义模型中的 approved Mapping（属性→表/列/数据源）。"
+            "可按 metric_code 或 object_type 过滤。"
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "metric_code": {"type": "string"},
+                "object_type": {"type": "string"},
+            },
+            "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": True},
+    },
+    "list_sources": {
+        "name": "list_sources",
+        "title": "列出结构化数据源",
+        "description": "列出当前组织已注册的结构化数据源（id/name/type/enabled）。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": True},
+    },
+    "check_schema_drift": {
+        "name": "check_schema_drift",
+        "title": "检测 Schema 漂移",
+        "description": (
+            "对比 Source 当前 Schema 与 Published Mapping。"
+            "返回 missing_column / type_changed / new_column 与受影响 Mapping；"
+            "missing/incompatible 会将 Mapping 标为 invalid 并阻断 plan_query。"
+            "current_tables 可选（手工快照）；省略时对 mysql/postgres/mssql connector 自动 probe。"
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "source_id": {"type": "string"},
+                "table_name": {"type": "string"},
+                "current_tables": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "name": {"type": "string"},
+                            "columns": {
+                                "type": "array",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "name": {"type": "string"},
+                                        "data_type": {"type": "string"},
+                                        "nullable": {"type": "boolean"},
+                                    },
+                                    "required": ["name"],
+                                },
+                            },
+                        },
+                        "required": ["name", "columns"],
+                    },
+                },
+            },
+            "required": ["source_id"],
+            "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": False},
+    },
+    "plan_query": {
+        "name": "plan_query",
+        "title": "生成指标查询计划",
+        "description": (
+            "基于已发布 Metric 生成受控查询计划（只读、白名单算子、行限）。"
+            "需满足 Metric.required_filters。随后用 execute_plan 执行。"
+            "execution_mode: auto|mirror|federated；preferred_backend 提示是否可联邦。"
+            "metric_id 与 code 二选一。"
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "metric_id": {"type": "string"},
+                "code": {"type": "string"},
+                "filters": {"type": "object"},
+                "group_by": {"type": "array", "items": {"type": "string"}},
+                "time_grain": {"type": "string"},
+                "time_from": {"type": "string"},
+                "time_to": {"type": "string"},
+                "execution_mode": {
+                    "type": "string",
+                    "enum": ["auto", "mirror", "federated"],
+                },
+            },
+            "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": True},
+    },
+    "execute_plan": {
+        "name": "execute_plan",
+        "title": "执行指标查询计划",
+        "description": (
+            "按已发布 Metric 受控聚合（sum/avg/count/min/max/ratio）。"
+            "默认镜像；同源 mysql/postgres/mssql 且带 factory/org 类 filter 时 auto 可联邦。"
+            "execution_backend 标明 mirror|federated；禁止自由 SQL。"
+            "metric_id 与 code 二选一。"
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "metric_id": {"type": "string"},
+                "code": {"type": "string"},
+                "filters": {"type": "object"},
+                "group_by": {"type": "array", "items": {"type": "string"}},
+                "time_grain": {"type": "string"},
+                "time_from": {"type": "string"},
+                "time_to": {"type": "string"},
+                "max_rows": {"type": "integer"},
+                "execution_mode": {
+                    "type": "string",
+                    "enum": ["auto", "mirror", "federated"],
+                },
+            },
+            "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": True},
+    },
+    "preview_plan_sql": {
+        "name": "preview_plan_sql",
+        "title": "预览联邦白名单 SQL",
+        "description": (
+            "编译已发布 Metric 的联邦白名单 SQL（不执行、不连源库）。"
+            "仅 mysql/postgres/mssql 单源 AGG/JOIN；禁止自由 SQL。"
+            "metric_id 与 code 二选一。"
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "metric_id": {"type": "string"},
+                "code": {"type": "string"},
+                "filters": {"type": "object"},
+                "group_by": {"type": "array", "items": {"type": "string"}},
+                "time_grain": {"type": "string"},
+                "time_from": {"type": "string"},
+                "time_to": {"type": "string"},
+                "execution_mode": {
+                    "type": "string",
+                    "enum": ["auto", "mirror", "federated"],
+                },
+            },
+            "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": True},
+    },
+    "describe_metric": {
+        "name": "describe_metric",
+        "title": "描述业务指标",
+        "description": (
+            "获取已发布 Metric 的完整定义：公式、聚合、分子分母、时间粒度、"
+            "可分组维度、依赖实体/属性及 Mapping/数据来源。metric_id 与 code 二选一。"
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "metric_id": {"type": "string"},
+                "code": {
+                    "type": "string",
+                    "description": "如 production_achievement_rate",
                 },
             },
             "additionalProperties": False,
@@ -367,6 +580,15 @@ TOOL_SCOPES = {
     "entity_read": ApiScope.ENTITY,
     "graph_traverse": ApiScope.ENTITY,
     "describe_ontology": ApiScope.ENTITY,
+    "list_metrics": ApiScope.ENTITY,
+    "search_metrics": ApiScope.ENTITY,
+    "describe_metric": ApiScope.ENTITY,
+    "list_mappings": ApiScope.ENTITY,
+    "list_sources": ApiScope.ENTITY,
+    "check_schema_drift": ApiScope.ENTITY,
+    "plan_query": ApiScope.ENTITY,
+    "execute_plan": ApiScope.ENTITY,
+    "preview_plan_sql": ApiScope.ENTITY,
     "get_object": ApiScope.ENTITY,
     "query_objects": ApiScope.ENTITY,
     "aggregate_objects": ApiScope.ENTITY,
@@ -556,6 +778,113 @@ class McpServer:
                     },
                 )
             return out.model_dump(mode="json")
+        if name == "list_metrics":
+            service.caller.require_scope(ApiScope.ENTITY)
+            out = await service.list_metrics()
+            if self.on_tool:
+                await self.on_tool(
+                    name, {"query": "metrics", "result_count": len(out.items)}
+                )
+            return out.model_dump(mode="json")
+        if name == "search_metrics":
+            service.caller.require_scope(ApiScope.ENTITY)
+            out = await service.search_metrics(query=str(args.get("query") or ""))
+            if self.on_tool:
+                await self.on_tool(
+                    name,
+                    {
+                        "query": args.get("query"),
+                        "result_count": len(out.items),
+                    },
+                )
+            return out.model_dump(mode="json")
+        if name == "describe_metric":
+            service.caller.require_scope(ApiScope.ENTITY)
+            out = await service.describe_metric(
+                metric_id=args.get("metric_id"),
+                code=args.get("code"),
+            )
+            if self.on_tool:
+                await self.on_tool(
+                    name,
+                    {
+                        "query": out.code,
+                        "result_count": 1 + len(out.dependencies),
+                    },
+                )
+            return out.model_dump(mode="json")
+        if name == "list_mappings":
+            service.caller.require_scope(ApiScope.ENTITY)
+            out = await service.list_mappings(
+                metric_code=args.get("metric_code"),
+                object_type=args.get("object_type"),
+            )
+            if self.on_tool:
+                await self.on_tool(
+                    name,
+                    {
+                        "query": args.get("metric_code") or args.get("object_type") or "mappings",
+                        "result_count": len(out.items),
+                    },
+                )
+            return out.model_dump(mode="json")
+        if name == "list_sources":
+            service.caller.require_scope(ApiScope.ENTITY)
+            out = await service.list_sources()
+            if self.on_tool:
+                await self.on_tool(
+                    name, {"query": "sources", "result_count": len(out.get("items") or [])}
+                )
+            return out
+        if name == "check_schema_drift":
+            service.caller.require_scope(ApiScope.ENTITY)
+            out = await service.check_schema_drift(
+                SchemaDriftCheckIn.model_validate(args)
+            )
+            if self.on_tool:
+                await self.on_tool(
+                    name,
+                    {
+                        "query": args.get("source_id"),
+                        "result_count": out.summary.affected_mappings,
+                    },
+                )
+            return out.model_dump(mode="json")
+        if name == "plan_query":
+            service.caller.require_scope(ApiScope.ENTITY)
+            plan = await service.plan_query(OpenPlanQueryIn.model_validate(args))
+            if self.on_tool:
+                await self.on_tool(
+                    name,
+                    {"query": plan.metric_code, "result_count": len(plan.operands)},
+                )
+            return plan.model_dump(mode="json")
+        if name == "execute_plan":
+            service.caller.require_scope(ApiScope.ENTITY)
+            result = await service.execute_plan(OpenExecutePlanIn.model_validate(args))
+            if self.on_tool:
+                await self.on_tool(
+                    name,
+                    {
+                        "query": result.metric_code,
+                        "result_count": 1 + len(result.groups),
+                    },
+                )
+            return result.model_dump(mode="json")
+        if name == "preview_plan_sql":
+            service.caller.require_scope(ApiScope.ENTITY)
+            preview = await service.preview_plan_sql(
+                OpenPlanQueryIn.model_validate(args)
+            )
+            if self.on_tool:
+                await self.on_tool(
+                    name,
+                    {
+                        "query": preview.metric_code,
+                        "result_count": len(preview.statements),
+                    },
+                )
+            return preview.model_dump(mode="json")
         if name == "get_object":
             service.caller.require_scope(ApiScope.ENTITY)
             obj = await service.get_object(OpenGetObjectIn.model_validate(args))

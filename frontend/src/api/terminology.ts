@@ -8,6 +8,8 @@ import type {
   TerminologyEntityCreate,
   TerminologyEntityUpdate,
   TerminologyNeighborhood,
+  TerminologyRelation,
+  TerminologyRelationCreate,
 } from './types'
 
 const BASE = '/admin/terminology'
@@ -40,3 +42,12 @@ export const syncTerminologySynonyms = (reload = true) =>
   post<{ path: string; lines: number; reloaded: boolean }>(`${BASE}/synonyms/sync`, undefined, {
     params: { reload },
   })
+
+export const listTerminologyRelations = (entityId: string) =>
+  get<TerminologyRelation[]>(`${BASE}/entities/${entityId}/relations`)
+
+export const addTerminologyRelation = (body: TerminologyRelationCreate) =>
+  post<TerminologyRelation>(`${BASE}/relations`, body)
+
+export const deleteTerminologyRelation = (relationId: string) =>
+  del<void>(`${BASE}/relations/${relationId}`)

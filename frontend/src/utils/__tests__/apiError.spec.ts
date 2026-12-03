@@ -35,6 +35,24 @@ describe('formatApiError', () => {
     expect(formatApiError(err).message).toBe('请输入外部编号')
   })
 
+  it('maps mapping_invalid detail to localized hint', () => {
+    const err = new HttpError(422, {
+      code: 'VALIDATION_ERROR',
+      message: 'plan_query blocked: mapping_invalid',
+      detail: {
+        code: 'mapping_invalid',
+        attribute: 'actual_quantity',
+        reason: 'source column actual_qty is missing',
+        blocked: true,
+      },
+      trace_id: 't-map',
+    })
+    const formatted = formatApiError(err)
+    expect(formatted.code).toBe('mapping_invalid')
+    expect(formatted.message).toContain('actual_quantity')
+    expect(formatted.message).toContain('失效')
+  })
+
   it('keeps already-localized Chinese messages', () => {
     const err = new HttpError(404, {
       code: 'NOT_FOUND',

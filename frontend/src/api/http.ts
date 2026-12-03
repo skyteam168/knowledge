@@ -135,6 +135,14 @@ export async function put<T, B = unknown>(
   return (await http.put<T>(url, body, config)).data
 }
 
+export async function patch<T, B = unknown>(
+  url: string,
+  body?: B,
+  config?: AxiosRequestConfig,
+): Promise<T> {
+  return (await http.patch<T>(url, body, config)).data
+}
+
 export async function del<T>(url: string, config?: AxiosRequestConfig): Promise<T> {
   return (await http.delete<T>(url, config)).data
 }

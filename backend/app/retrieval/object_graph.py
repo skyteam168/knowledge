@@ -10,6 +10,8 @@ from sqlalchemy import String, and_, cast, func, literal, select, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import ColumnElement
 
+from app.core.config import get_settings
+from app.graph.neo4j import graph_read_backend
 from app.models import ObjectRelation
 from app.retrieval.graph import GraphDirection
 
@@ -84,6 +86,8 @@ async def traverse_object_relations(
     direction: GraphDirection = "out",
 ) -> list[ObjectGraphNeighbor]:
     """Walk directed object_relations; default direction is outbound (diagnosis chain)."""
+    if graph_read_backend(get_settings()) != "postgres":
+        raise RuntimeError("traverse reads PostgreSQL")
     clean = [
         ObjectGraphSeed(
             kind=s.kind.strip().lower(),
